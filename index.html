@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ZeeGym</title>
+<meta name="claude:search" content="ZeeGym is a personal gym trainer app for a three-day weekly programme: upper body, lower body and full body. It guides a workout one exercise at a time with animated figures that highlight the working muscle, grip and joint-angle instructions, weight recommendations from past performance, set-by-set logging and a rest timer. It also tracks bodyweight, measurements, progress photos, steps, cardio, mobility routines and daily protein. Dark, phone-sized fitness tracker and workout logger.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0b0d10">
+<meta name="description" content="Personal gym coach, workout planner and progress tracker.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ZeeGym">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app"></div>
+
+<div id="install-hint" class="hidden">
+  <div class="install-inner">
+    <strong>Add ZeeGym to your Home Screen</strong>
+    <p>Tap <span class="share-glyph">&#xE000;</span> Share at the bottom of Safari, then <strong>Add to Home Screen</strong>. It then opens full screen and works without signal.</p>
+    <button class="link" id="install-dismiss">Got it</button>
+  </div>
+</div>
+
+<style>
+#install-hint{position:fixed;left:10px;right:10px;bottom:calc(84px + env(safe-area-inset-bottom));
+  z-index:70;background:#20242a;border:1px solid rgba(255,255,255,.1);border-radius:16px;padding:14px}
+#install-hint p{font-size:13px;color:rgba(255,255,255,.62);margin:6px 0 2px;line-height:1.4}
+.share-glyph{font-family:-apple-system;color:#53bbf9}
+</style>
+
+<script src="js/data.js"></script>
+<script src="js/util.js"></script>
+<script src="js/store.js"></script>
+<script src="js/art.js"></script>
+<script src="js/gym.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/screens.js"></script>
+<script>
+(function () {
+  App.init();
+
+  /* iOS needs a real tap before it will play the rest-timer sound. */
+  const unlock = () => { Beeper.unlock(); document.removeEventListener('touchend', unlock); };
+  document.addEventListener('touchend', unlock, { once: true });
+  document.addEventListener('click', unlock, { once: true });
+
+  /* Offline cache. */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').catch(() => { /* still works online */ });
+    });
+  }
+
+  /* Home Screen prompt, Safari only, once. */
+  const embedded = window.top !== window.self;
+  const standalone = embedded || window.navigator.standalone === true ||
+    window.matchMedia('(display-mode: standalone)').matches;
+  const dismissed = (() => { try { return localStorage.getItem('zeegym.installHint') === 'done'; } catch (e) { return false; } })();
+  if (!standalone && !dismissed) {
+    const hint = document.getElementById('install-hint');
+    hint.classList.remove('hidden');
+    document.getElementById('install-dismiss').onclick = () => {
+      hint.remove();
+      try { localStorage.setItem('zeegym.installHint', 'done'); } catch (e) { /* ignore */ }
+    };
+  }
+
+  /* Put transient view state back after a republish reloads the page. */
+  const hot = window.claude && window.claude.hot;
+  if (hot) {
+    hot.snapshot(() => ({ view: App.view, stack: App.stack, entry: App.entry }));
+    if (hot.ready) {
+      hot.ready(data => {
+        if (data && data.view) {
+          App.view = data.view;
+          App.stack = data.stack || [];
+          App.entry = data.entry || App.entry;
+          App.render();
+        }
+      });
+    }
+  }
+
+  /* Keep the screen awake during a workout, where the browser allows it. */
+  let wakeLock = null;
+  const requestWakeLock = async () => {
+    if (!('wakeLock' in navigator)) return;
+    try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { wakeLock = null; }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && Gym.canResume()) requestWakeLock();
+  });
+  if (Gym.canResume()) requestWakeLock();
+  window.ZeeGymWakeLock = requestWakeLock;
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,841 @@
+/* Router, screens and all event wiring. */
+
+const App = {
+  view: { name: 'home', params: {} },
+  stack: [],
+  pendingFeeling: null,
+  entry: { weight: 0, reps: 0, rir: 2 },
+
+  init() {
+    Store.load();
+    if (Gym.canResume()) Gym.startTicking();
+    document.body.addEventListener('click', this.onClick.bind(this));
+    document.body.addEventListener('input', this.onInput.bind(this));
+    document.body.addEventListener('change', this.onChange.bind(this));
+    window.addEventListener('pageshow', () => this.render());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.render();
+    });
+    if (!Store.profile.onboardingComplete) this.view = { name: 'onboarding', params: {} };
+    Gym.startTicking();
+    this.render();
+  },
+
+  /* ---- navigation ---- */
+
+  navigate(name, params) {
+    this.stack.push(this.view);
+    this.view = { name, params: params || {} };
+    window.scrollTo(0, 0);
+    this.render();
+  },
+
+  back() {
+    this.view = this.stack.pop() || { name: 'home', params: {} };
+    window.scrollTo(0, 0);
+    this.render();
+  },
+
+  setTab(name) {
+    this.stack = [];
+    this.view = { name, params: {} };
+    window.scrollTo(0, 0);
+    this.render();
+  },
+
+  isTab(name) { return ['home', 'workout', 'progress', 'activity', 'nutrition'].includes(name); },
+
+  render() {
+    Figures.stopAll();
+    const name = this.view.name;
+    const screen = this.screens[name];
+    const body = screen ? screen.call(this, this.view.params) : '<div class="pad">Not found</div>';
+    const showChrome = name !== 'gym' && name !== 'onboarding';
+
+    document.getElementById('app').innerHTML = `
+      ${showChrome ? this.topBar() : (name === 'gym' ? this.gymBar() : '')}
+      <main class="${showChrome ? 'with-chrome' : 'bare'}">${body}</main>
+      ${showChrome ? this.tabBar() : ''}`;
+
+    Figures.mount(document.getElementById('app'));
+    if (name === 'gym' && Gym.state && Gym.state.phase === 'setEntry') this.primeSetEntry();
+    if (name === 'gym' && Gym.state && Gym.state.phase === 'exerciseSummary') this.pendingFeeling = null;
+    this.afterRender();
+  },
+
+  afterRender() {
+    const search = document.getElementById('library-search');
+    if (search) search.oninput = () => this.renderLibraryResults(search.value);
+    const swapSearch = document.getElementById('swap-search');
+    if (swapSearch) {
+      swapSearch.oninput = () => {
+        const results = document.getElementById('swap-results');
+        const text = swapSearch.value.trim().toLowerCase();
+        if (!text) { results.innerHTML = ''; return; }
+        results.innerHTML = DATA.exercises.filter(x => x.name.toLowerCase().includes(text))
+          .map(x => `<button class="list-row" data-action="do-swap" data-id="${esc(x.id)}">
+            <div class="grow"><strong>${esc(x.name)}</strong></div><span class="accent">→</span></button>`).join('');
+      };
+    }
+  },
+
+  topBar() {
+    const titles = { home: 'Home', workout: 'Workout', progress: 'Progress',
+                     activity: 'Activity', nutrition: 'Nutrition', profile: 'Profile' };
+    let title = titles[this.view.name] || this.view.params.title || '';
+    if (!title && this.view.name === 'exercise') title = Store.exerciseName(this.view.params.id);
+    if (!title && this.view.name === 'template') {
+      const t = Store.template(this.view.params.id);
+      title = t ? t.name : '';
+    }
+    const canBack = this.stack.length > 0;
+    return `
+      <header class="topbar">
+        ${canBack ? '<button class="icon-btn" data-action="back">‹</button>' : '<span class="spacer"></span>'}
+        <h1>${esc(title)}</h1>
+        ${this.view.name === 'home'
+          ? '<button class="icon-btn" data-action="nav" data-screen="profile">☰</button>'
+          : '<span class="spacer"></span>'}
+      </header>`;
+  },
+
+  gymBar() {
+    const phase = Gym.state ? Gym.state.phase : null;
+    const showPause = phase && phase !== 'overview' && phase !== 'finished';
+    return `
+      <header class="topbar">
+        ${showPause ? '<button class="link" data-action="gym-pause">Pause</button>' : '<span class="spacer"></span>'}
+        <h1>${esc(Gym.state ? Gym.state.title : 'Workout')}</h1>
+        <span class="spacer"></span>
+      </header>`;
+  },
+
+  tabBar() {
+    const tabs = [['home', 'Home', '⌂'], ['workout', 'Workout', '🏋'], ['progress', 'Progress', '📈'],
+                  ['activity', 'Activity', '🚶'], ['nutrition', 'Food', '🍽']];
+    const root = this.stack.length ? (this.stack[0].name) : this.view.name;
+    return `<nav class="tabbar">${tabs.map(([id, label, icon]) => `
+      <button class="tab${root === id ? ' on' : ''}" data-action="tab" data-tab="${id}">
+        <span class="tab-icon">${icon}</span><span>${label}</span>
+      </button>`).join('')}</nav>`;
+  },
+
+  /* ---- modal ---- */
+
+  modal(html) {
+    const node = document.createElement('div');
+    node.className = 'overlay';
+    node.innerHTML = `<div class="sheet"><button class="sheet-close" data-action="close-modal">✕</button>${html}</div>`;
+    node.addEventListener('click', event => { if (event.target === node) node.remove(); });
+    document.body.appendChild(node);
+    this.afterRender();
+    return node;
+  },
+
+  closeModal() { $$('.overlay').forEach(n => n.remove()); },
+
+  toast(message) {
+    const node = document.createElement('div');
+    node.className = 'toast';
+    node.textContent = message;
+    document.body.appendChild(node);
+    setTimeout(() => node.remove(), 2600);
+  },
+
+  /* ---- live timer refresh without a full re-render ---- */
+
+  refreshGymTimers() {
+    const s = Gym.state;
+    if (!s) return;
+    const elapsed = document.getElementById('gym-elapsed');
+    if (elapsed) elapsed.textContent = '⏱ ' + fmtDuration(Gym.elapsedSeconds());
+    const remaining = document.getElementById('gym-remaining');
+    if (remaining) remaining.textContent = '⌛ ~' + Math.max(0, Math.round(Gym.remainingSeconds() / 60)) + ' min left';
+
+    if (s.phase === 'resting') {
+      const left = Gym.restRemaining();
+      const text = document.getElementById('rest-remaining');
+      const ring = document.getElementById('rest-ring');
+      const state = document.getElementById('rest-state');
+      if (text) text.textContent = fmtDuration(left);
+      if (ring) {
+        const circumference = 2 * Math.PI * 92;
+        const fraction = s.restTotal ? 1 - left / s.restTotal : 0;
+        ring.setAttribute('stroke-dashoffset', circumference * (1 - fraction));
+        if (left <= 0) ring.setAttribute('stroke', ACCENT);
+      }
+      if (state) state.textContent = Gym.restPausedNow() ? 'paused' : (left <= 0 ? 'go' : 'remaining');
+      if (left <= 0) {
+        const eyebrow = document.querySelector('.center-stack .eyebrow');
+        if (eyebrow && !eyebrow.classList.contains('accent')) {
+          eyebrow.classList.add('accent');
+          eyebrow.classList.remove('muted');
+          eyebrow.textContent = 'READY FOR SET ' + (s.setIndex + 1) + '?';
+          const skip = document.querySelector('[data-action="rest-skip"]');
+          if (skip) skip.textContent = 'START NEXT SET';
+        }
+      }
+    }
+  },
+
+  primeSetEntry() {
+    const e = Gym.current();
+    if (!e) return;
+    this.entry = {
+      weight: e.workingWeight,
+      reps: e.prescription.repHigh,
+      rir: parseInt(e.prescription.rirTarget, 10) || 2
+    };
+  },
+
+  /* ---- events ---- */
+
+  onClick(event) {
+    const target = event.target.closest('[data-action]');
+    if (!target) return;
+    const action = target.getAttribute('data-action');
+    const id = target.getAttribute('data-id');
+    const value = target.getAttribute('data-value');
+    const delta = parseFloat(target.getAttribute('data-delta'));
+
+    switch (action) {
+      case 'tab': this.setTab(target.getAttribute('data-tab')); break;
+      case 'back': this.back(); break;
+      case 'nav': this.navigate(target.getAttribute('data-screen'), { id, title: target.getAttribute('data-title') }); break;
+      case 'close-modal': this.closeModal(); break;
+      case 'confirm-yes': {
+        const fn = this.pendingConfirm;
+        this.pendingConfirm = null;
+        this.closeModal();
+        if (fn) fn();
+        break;
+      }
+      case 'number-save': {
+        const node = document.getElementById('number-input');
+        const parsed = parseFloat((node.value || '').replace(',', '.'));
+        const fn = this.pendingNumber;
+        this.pendingNumber = null;
+        this.closeModal();
+        if (fn && !isNaN(parsed)) fn(parsed);
+        break;
+      }
+      case 'open-exercise': this.closeModal(); this.navigate('exercise', { id, title: Store.exerciseName(id) }); break;
+
+      /* workout start */
+      case 'start-workout': {
+        const template = Store.template(id);
+        if (!template) break;
+        const launch = () => {
+          Gym.build(template);
+          Gym.startTicking();
+          this.stack = [];
+          this.view = { name: 'gym', params: {} };
+          this.render();
+        };
+        if (Gym.canResume()) {
+          this.confirmModal('You have a session in progress. Start a new one and discard it?',
+                            'Discard and start', launch, true);
+        } else {
+          launch();
+        }
+        break;
+      }
+      case 'resume-workout':
+        this.stack = [];
+        this.view = { name: 'gym', params: {} };
+        Gym.startTicking();
+        this.render();
+        break;
+
+      /* gym mode */
+      case 'gym-begin': Gym.begin(); break;
+      case 'gym-close': this.setTab('home'); break;
+      case 'gym-weight': Gym.adjustWeight(delta); break;
+      case 'gym-weight-type': {
+        const e = Gym.current();
+        this.numberModal('Weight in kg', 'What is actually on the machine or bar.',
+                         fmtNumber(e.workingWeight), v => Gym.setWeight(v));
+        break;
+      }
+      case 'gym-reset-weight': Gym.resetWeight(); break;
+      case 'gym-start-set': Gym.startSet(); break;
+      case 'gym-skip-set': Gym.skipSet(); break;
+      case 'gym-back-to-exercise': Gym.endRest(); break;
+      case 'gym-swap': this.modal(GymScreens.swapSheet()); break;
+      case 'do-swap': Gym.substitute(id); this.closeModal(); break;
+      case 'gym-pause': this.pauseSheet(); break;
+      case 'leave-workout': this.closeModal(); this.setTab('home'); break;
+      case 'end-keep': Gym.abandon(true); this.closeModal(); this.setTab('home'); this.toast('Saved what you completed'); break;
+      case 'end-discard': Gym.abandon(false); this.closeModal(); this.setTab('home'); break;
+
+      case 'entry-weight': {
+        this.entry.weight = Math.max(0, Math.round((this.entry.weight + delta) * 100) / 100);
+        const node = document.getElementById('entry-weight');
+        if (node) node.textContent = fmtNumber(this.entry.weight);
+        haptic(6);
+        break;
+      }
+      case 'entry-reps': {
+        this.entry.reps = Math.max(0, this.entry.reps + delta);
+        const node = document.getElementById('entry-reps');
+        if (node) node.textContent = this.entry.reps;
+        haptic(6);
+        break;
+      }
+      case 'entry-rir': {
+        this.entry.rir = parseInt(value, 10);
+        $$('#rir-row .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
+        const note = document.getElementById('rir-note');
+        if (note) note.textContent = GymScreens.rirNote(this.entry.rir);
+        haptic(6);
+        break;
+      }
+      case 'entry-done': {
+        if (this.entry.reps <= 0) { this.toast('Enter the reps you completed'); break; }
+        const note = document.getElementById('entry-note');
+        Gym.completeSet(this.entry.weight, this.entry.reps, this.entry.rir, note ? note.value.trim() : '');
+        break;
+      }
+
+      case 'rest-add': Gym.addRest(15); break;
+      case 'rest-toggle': Gym.restPausedNow() ? Gym.resumeRest() : Gym.pauseRest(); break;
+      case 'rest-skip': Gym.endRest(); break;
+
+      case 'pick-feeling': {
+        this.pendingFeeling = value;
+        $$('#feeling-row .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
+        const button = document.getElementById('complete-exercise');
+        if (button) button.disabled = false;
+        const hint = document.getElementById('pick-hint');
+        if (hint) hint.classList.add('hidden');
+        const painNote = document.getElementById('pain-note');
+        if (painNote) painNote.classList.toggle('hidden', value !== 'pain');
+        haptic(6);
+        break;
+      }
+      case 'complete-exercise': {
+        if (!this.pendingFeeling) break;
+        const note = document.getElementById('exercise-note');
+        Gym.completeExercise(this.pendingFeeling, note ? note.value.trim() : '');
+        this.pendingFeeling = null;
+        break;
+      }
+
+      case 'pick-rating': {
+        Gym.state.rating = parseInt(value, 10);
+        Store.save();
+        $$('#rating-row .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
+        break;
+      }
+      case 'finish-workout': this.finishWorkout(); break;
+
+      /* home + logging */
+      case 'log-weight': this.weightSheet(); break;
+      case 'save-weight': {
+        const input = document.getElementById('weight-input');
+        const weight = parseFloat((input.value || '').replace(',', '.'));
+        if (!isNaN(weight)) {
+          Store.addMeasurement({ date: new Date().toISOString(), weightKg: weight });
+          this.toast('Weight logged');
+        }
+        this.closeModal();
+        this.render();
+        break;
+      }
+      case 'dismiss-question': Store.dismissQuestion(id); this.render(); break;
+      case 'bar-sheet': this.barSheet(); break;
+      case 'set-bar': Store.applyBarWeight(parseFloat(value)); this.closeModal(); this.render();
+        this.toast('Bench history updated'); break;
+
+      case 'water': Store.addWater(parseInt(value, 10)); this.render(); break;
+      case 'quick-meal': {
+        const food = DATA.foods[parseInt(value, 10)];
+        if (food) {
+          Store.addMeal({ name: food.name + ' (' + food.portion + ')', proteinG: food.proteinG, calories: food.calories });
+          this.toast('Added ' + food.proteinG + ' g protein');
+          this.render();
+        }
+        break;
+      }
+      case 'quick-idea': {
+        const idea = DATA.mealIdeas[parseInt(value, 10)];
+        if (idea) {
+          Store.addMeal({ name: idea.name, proteinG: idea.proteinG, calories: idea.calories });
+          this.render();
+        }
+        break;
+      }
+      case 'remove-meal': Store.removeMeal(id); this.render(); break;
+      case 'meal-sheet': this.mealSheet(); break;
+      case 'save-meal': {
+        const name = document.getElementById('meal-name').value.trim();
+        const protein = parseFloat(document.getElementById('meal-protein').value) || 0;
+        const calories = parseInt(document.getElementById('meal-calories').value, 10);
+        if (name) Store.addMeal({ name, proteinG: protein, calories: isNaN(calories) ? null : calories });
+        this.closeModal();
+        this.render();
+        break;
+      }
+
+      case 'steps-sheet': this.stepsSheet(); break;
+      case 'save-steps': {
+        const steps = parseInt(document.getElementById('steps-input').value, 10);
+        if (!isNaN(steps)) Store.setSteps(steps);
+        this.closeModal();
+        this.render();
+        break;
+      }
+      case 'mobility-done': Store.markMobilityDone(id); this.toast('Routine logged'); this.render(); break;
+
+      case 'measure-sheet': this.measurementSheet(); break;
+      case 'save-measure': {
+        const num = elementID => {
+          const raw = (document.getElementById(elementID).value || '').replace(',', '.');
+          const value = parseFloat(raw);
+          return isNaN(value) ? null : value;
+        };
+        const measurement = { date: new Date().toISOString(), weightKg: num('m-weight'),
+          waistCm: num('m-waist'), chestCm: num('m-chest'), armCm: num('m-arm'),
+          thighCm: num('m-thigh'), bodyFatPercent: num('m-fat') };
+        if (Object.keys(measurement).some(k => k !== 'date' && measurement[k] !== null)) {
+          Store.addMeasurement(measurement);
+          this.toast('Measurements saved');
+        }
+        this.closeModal();
+        this.render();
+        break;
+      }
+
+      case 'recovery-sheet': this.recoverySheet(); break;
+      case 'save-recovery': {
+        const pick = group => {
+          const on = document.querySelector('#' + group + ' .choice.on');
+          return on ? parseInt(on.getAttribute('data-value'), 10) : 3;
+        };
+        Store.addRecovery({ date: new Date().toISOString(),
+          sleepHours: parseFloat(document.getElementById('r-sleep').value),
+          energy: pick('r-energy'), soreness: pick('r-soreness'), fatigue: pick('r-fatigue'), note: '' });
+        this.closeModal();
+        this.render();
+        this.toast('Recovery logged');
+        break;
+      }
+      case 'pick-scale': {
+        const row = target.closest('.choice-row');
+        $$('.choice', row).forEach(b => b.classList.toggle('on', b === target));
+        this.updateReadinessPreview();
+        break;
+      }
+
+      case 'cardio-sheet': this.cardioSheet(); break;
+      case 'save-cardio': {
+        const minutes = parseInt(document.getElementById('c-minutes').value, 10) || 0;
+        const num = elementID => {
+          const value = parseFloat((document.getElementById(elementID).value || '').replace(',', '.'));
+          return isNaN(value) ? null : value;
+        };
+        Store.addSession({ id: uid(), date: new Date().toISOString(), templateID: null,
+          title: 'Cardio', exercises: [], durationMinutes: minutes, historical: false,
+          cardio: { modality: document.getElementById('c-type').value, minutes,
+                    distanceKm: num('c-km'), speedKmh: num('c-speed'),
+                    inclinePercent: num('c-incline'), averageHeartRate: num('c-hr'), calories: null } });
+        this.closeModal();
+        this.render();
+        break;
+      }
+
+      case 'delete-session':
+        this.confirmModal('Delete this session? This cannot be undone.', 'Delete',
+                          () => { Store.deleteSession(id); this.back(); }, true);
+        break;
+
+      case 'schedule-day': {
+        const slotIndex = parseInt(target.getAttribute('data-slot'), 10);
+        const which = target.getAttribute('data-which');
+        const weekday = parseInt(value, 10);
+        const schedule = Store.schedule.map(s => Object.assign({}, s));
+        if (which === 'main') schedule[slotIndex].weekday = weekday;
+        else schedule[slotIndex].alternateWeekday = isNaN(weekday) ? null : weekday;
+        Store.setSchedule(schedule);
+        this.render();
+        break;
+      }
+      case 'schedule-reset': Store.setSchedule(DEFAULT_SCHEDULE.map(s => Object.assign({}, s))); this.render(); break;
+
+      case 'export': this.exportBackup(); break;
+      case 'copy-backup': {
+        const node = document.getElementById('backup-text');
+        if (node && navigator.clipboard) {
+          navigator.clipboard.writeText(node.value)
+            .then(() => this.toast('Backup copied'))
+            .catch(() => { node.select(); this.toast('Select all and copy'); });
+        } else if (node) { node.select(); }
+        break;
+      }
+      case 'paste-restore': this.pasteRestore(); break;
+      case 'do-restore': {
+        const node = document.getElementById('restore-text');
+        if (node && Store.import(node.value.trim())) {
+          this.closeModal();
+          this.toast('Backup restored');
+          this.setTab('home');
+        } else {
+          this.toast('That text could not be read');
+        }
+        break;
+      }
+      case 'import': document.getElementById('import-file').click(); break;
+      case 'reset-all':
+        this.confirmModal('Erase every workout, measurement and photo? Your previous gym records will be re-imported.',
+                          'Erase everything', () => { Store.reset(); this.setTab('home'); }, true);
+        break;
+      case 'finish-onboarding': this.finishOnboarding(); break;
+      case 'add-photo': document.getElementById('photo-file').click(); break;
+      case 'delete-photo': PhotoDB.remove(id).then(() => this.render()); break;
+      default: break;
+    }
+  },
+
+  onInput(event) {
+    if (event.target.id === 'r-sleep') {
+      const label = document.getElementById('r-sleep-value');
+      if (label) label.textContent = parseFloat(event.target.value).toFixed(1) + ' h';
+      this.updateReadinessPreview();
+    }
+    if (event.target.id === 'o-weight') {
+      const weight = parseFloat(event.target.value) || 77;
+      const protein = document.getElementById('o-protein');
+      if (protein) protein.textContent = Math.round(weight * 1.8 / 5) * 5 + ' g protein · ' +
+        Math.round(weight * 35 / 100) * 100 + ' ml water';
+    }
+  },
+
+  onChange(event) {
+    /* Profile fields save as you change them. */
+    const bind = event.target.getAttribute && event.target.getAttribute('data-bind');
+    if (bind) {
+      const raw = event.target.value;
+      const numeric = ['age', 'heightCm', 'currentWeightKg', 'targetWeightKg',
+                       'proteinGoalG', 'waterGoalML', 'stepGoal', 'calorieTarget'];
+      if (numeric.includes(bind)) {
+        const value = parseFloat((raw || '').replace(',', '.'));
+        Store.profile[bind] = isNaN(value) ? (bind === 'targetWeightKg' ? null : Store.profile[bind]) : value;
+        if (bind === 'currentWeightKg' && !isNaN(value)) {
+          Store.addMeasurement({ date: new Date().toISOString(), weightKg: value });
+        }
+      } else {
+        Store.profile[bind] = raw;
+      }
+      Store.save();
+      return;
+    }
+    const check = event.target.getAttribute && event.target.getAttribute('data-bind-check');
+    if (check) {
+      Store.profile[check] = event.target.checked;
+      Store.save();
+      this.render();
+      return;
+    }
+    if (event.target.id === 'strength-pick') {
+      this.view.params.exerciseID = event.target.value;
+      this.render();
+      return;
+    }
+    if (event.target.id === 'photo-pose') { this.fillPhotos(); return; }
+    if (event.target.id === 'cardio-done') {
+      const fields = document.getElementById('cardio-fields');
+      if (fields) fields.classList.toggle('hidden', !event.target.checked);
+    }
+    if (event.target.id === 'import-file' && event.target.files[0]) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (Store.import(reader.result)) { this.toast('Backup restored'); this.setTab('home'); }
+        else this.toast('That file could not be read');
+      };
+      reader.readAsText(event.target.files[0]);
+    }
+    if (event.target.id === 'photo-file' && event.target.files[0]) {
+      const pose = (document.getElementById('photo-pose') || {}).value || 'Front';
+      const reader = new FileReader();
+      reader.onload = () => {
+        PhotoDB.put({ id: uid(), date: new Date().toISOString(), pose, data: reader.result })
+          .then(() => this.render());
+      };
+      reader.readAsDataURL(event.target.files[0]);
+    }
+  },
+
+  updateReadinessPreview() {
+    const node = document.getElementById('readiness-preview');
+    if (!node) return;
+    const pick = group => {
+      const on = document.querySelector('#' + group + ' .choice.on');
+      return on ? parseInt(on.getAttribute('data-value'), 10) : 3;
+    };
+    const score = readiness({ sleepHours: parseFloat(document.getElementById('r-sleep').value),
+      energy: pick('r-energy'), soreness: pick('r-soreness'), fatigue: pick('r-fatigue') });
+    node.textContent = score + '/100';
+  },
+
+  finishWorkout() {
+    const s = Gym.state;
+    const wantsCardio = (document.getElementById('cardio-done') || {}).checked;
+    if (wantsCardio) {
+      const num = elementID => {
+        const node = document.getElementById(elementID);
+        const value = parseFloat((node && node.value || '').replace(',', '.'));
+        return isNaN(value) ? null : value;
+      };
+      s.cardio = {
+        modality: document.getElementById('cardio-type').value,
+        minutes: parseInt(document.getElementById('cardio-minutes').value, 10) || 0,
+        distanceKm: num('cardio-km'), speedKmh: num('cardio-speed'),
+        inclinePercent: num('cardio-incline'), averageHeartRate: num('cardio-hr'), calories: null
+      };
+    } else {
+      s.cardio = null;
+    }
+    const note = document.getElementById('session-note');
+    s.note = note ? note.value.trim() : '';
+    Store.save();
+    Gym.finish();
+    this.setTab('home');
+    this.toast('Workout saved');
+  },
+
+  exportBackup() {
+    const text = Store.export();
+    try {
+      const blob = new Blob([text], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'zeegym-backup-' + dayKey(new Date()) + '.json';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } catch (e) { /* some browsers block downloads; the copy below still works */ }
+
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Backup</h2>
+        <p class="muted small">If a file did not download, copy this text and keep it somewhere safe.
+          Paste it back with “Restore from a backup”.</p>
+        <textarea id="backup-text" rows="6" readonly>${esc(text)}</textarea>
+        <button class="btn primary" data-action="copy-backup">Copy to clipboard</button>
+        <button class="btn ghost" data-action="paste-restore">Paste a backup instead</button>
+      </div>`);
+  },
+
+  pasteRestore() {
+    this.closeModal();
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Restore from text</h2>
+        <p class="muted small">Paste a backup you copied earlier.</p>
+        <textarea id="restore-text" rows="6" placeholder="Paste here"></textarea>
+        <button class="btn primary" data-action="do-restore">Restore</button>
+      </div>`);
+  },
+
+  finishOnboarding() {
+    const value = (elementID, fallback) => {
+      const node = document.getElementById(elementID);
+      if (!node) return fallback;
+      const parsed = parseFloat((node.value || '').replace(',', '.'));
+      return isNaN(parsed) ? fallback : parsed;
+    };
+    const profile = Store.profile;
+    profile.name = (document.getElementById('o-name').value || 'Zaheer').trim();
+    profile.age = value('o-age', 25);
+    profile.heightCm = value('o-height', 180);
+    profile.currentWeightKg = value('o-weight', 77);
+    profile.startWeightKg = profile.currentWeightKg;
+    const target = document.getElementById('o-target').value.trim();
+    profile.targetWeightKg = target ? parseFloat(target.replace(',', '.')) : null;
+    profile.experience = document.getElementById('o-experience').value;
+    profile.injuries = document.getElementById('o-injuries').value.trim();
+    profile.medicalNotes = document.getElementById('o-medical').value.trim();
+    profile.gymName = document.getElementById('o-gym').value.trim() || 'Basic-Fit';
+    profile.dailyActivityNote = document.getElementById('o-activity').value;
+    profile.dislikedExercises = document.getElementById('o-disliked').value
+      .split(',').map(s => s.trim()).filter(Boolean);
+    profile.preferredCardio = $$('#o-cardio input:checked').map(i => i.value);
+    profile.proteinGoalG = Math.round(profile.currentWeightKg * 1.8 / 5) * 5;
+    profile.waterGoalML = Math.round(profile.currentWeightKg * 35 / 100) * 100;
+    profile.onboardingComplete = true;
+    Store.addMeasurement({ date: new Date().toISOString(), weightKg: profile.currentWeightKg });
+    Store.save();
+    this.setTab('home');
+  },
+
+  /* ---- sheets ---- */
+
+  confirmModal(message, label, onYes, danger) {
+    this.pendingConfirm = onYes;
+    this.modal(`
+      <div class="sheet-body">
+        <h2>${esc(message)}</h2>
+        <button class="btn ${danger ? 'danger-btn' : 'primary'}" data-action="confirm-yes">${esc(label)}</button>
+        <button class="btn ghost" data-action="close-modal">Cancel</button>
+      </div>`);
+  },
+
+  numberModal(title, hint, value, onSave) {
+    this.pendingNumber = onSave;
+    this.modal(`
+      <div class="sheet-body">
+        <h2>${esc(title)}</h2>
+        ${hint ? `<p class="muted small">${esc(hint)}</p>` : ''}
+        <input type="number" inputmode="decimal" id="number-input" value="${esc(value)}">
+        <button class="btn primary" data-action="number-save">Save</button>
+      </div>`);
+    setTimeout(() => { const node = document.getElementById('number-input'); if (node) node.select(); }, 60);
+  },
+
+  pauseSheet() {
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Pause or end this workout?</h2>
+        <p class="muted">Leaving saves your progress — you can pick up exactly where you stopped.
+          Ending now keeps the sets you have already completed.</p>
+        <button class="btn ghost" data-action="leave-workout">Leave and resume later</button>
+        ${Gym.completedSets() > 0 ? '<button class="btn warn-btn" data-action="end-keep">End now and keep what I did</button>' : ''}
+        <button class="btn danger-btn" data-action="end-discard">Discard this workout</button>
+        <button class="btn ghost" data-action="close-modal">Carry on</button>
+      </div>`);
+  },
+
+  weightSheet() {
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Log today's weight</h2>
+        <p class="muted small">Weigh yourself in the morning, after the toilet and before eating.</p>
+        <input type="number" inputmode="decimal" id="weight-input" value="${fmtNumber(Store.profile.currentWeightKg)}">
+        <button class="btn primary" data-action="save-weight">Save</button>
+      </div>`);
+    setTimeout(() => { const node = document.getElementById('weight-input'); if (node) node.select(); }, 60);
+  },
+
+  barSheet() {
+    const option = (weight, title, detail) => `
+      <button class="list-row" data-action="set-bar" data-value="${weight}">
+        <div class="grow"><strong>${fmtWeight(weight)} — ${esc(title)}</strong>
+          <span class="muted tiny">${esc(detail)}</span></div><span class="accent">›</span>
+      </button>`;
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Bar weight</h2>
+        <p class="muted">Your bench history says 7.5 kg per side. The total depends entirely on the bar,
+          and Basic-Fit stocks more than one kind. Check the bar, then pick it here.</p>
+        ${option(20, 'Standard Olympic bar', '2.2 m, thick sleeves — total 35 kg')}
+        ${option(15, "Women's Olympic bar", '2.0 m, thinner grip — total 30 kg')}
+        ${option(10, 'Short / studio bar', '1.2–1.5 m — total 25 kg')}
+        ${option(7, 'Fixed or EZ bar', 'Curved or short straight — total 22 kg')}
+        <p class="muted tiny">Most bars have the weight stamped on the end. If not, ask at the desk — do not
+          guess, because a 10 kg error changes every future recommendation.</p>
+      </div>`);
+  },
+
+  mealSheet() {
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Add meal</h2>
+        <label>What did you eat?<input type="text" id="meal-name" placeholder="e.g. chicken and rice"></label>
+        <div class="field-row">
+          <label>Protein (g)<input type="number" inputmode="decimal" id="meal-protein" value="30"></label>
+          <label>Calories<input type="number" inputmode="numeric" id="meal-calories" placeholder="optional"></label>
+        </div>
+        <button class="btn primary" data-action="save-meal">Add</button>
+      </div>`);
+  },
+
+  stepsSheet() {
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Steps today</h2>
+        <p class="muted small">Copy the number from the Health app on your phone.</p>
+        <input type="number" inputmode="numeric" id="steps-input" value="${Store.activityDay().steps}">
+        <button class="btn primary" data-action="save-steps">Save</button>
+      </div>`);
+  },
+
+  measurementSheet() {
+    const field = (elementID, label, unit, hint) => `
+      <label>${label} <span class="muted tiny">${unit}</span>
+        <input type="number" inputmode="decimal" id="${elementID}" placeholder="—">
+        ${hint ? `<span class="muted tiny">${esc(hint)}</span>` : ''}</label>`;
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Add measurements</h2>
+        ${field('m-weight', 'Weight', 'kg')}
+        ${field('m-waist', 'Waist', 'cm', 'At the navel, relaxed, after breathing out normally')}
+        ${field('m-chest', 'Chest', 'cm', 'Across the nipple line, arms relaxed')}
+        ${field('m-arm', 'Arm', 'cm', 'Mid-bicep — just be consistent')}
+        ${field('m-thigh', 'Thigh', 'cm', 'Mid-thigh, standing relaxed')}
+        ${field('m-fat', 'Body fat', '%', 'Optional, and scales are rough at best')}
+        <button class="btn primary" data-action="save-measure">Save</button>
+      </div>`);
+  },
+
+  recoverySheet() {
+    const scale = (group, label, low, high, preset) => `
+      <div class="card">
+        <strong>${label}</strong>
+        <div class="choice-row" id="${group}">
+          ${[1, 2, 3, 4, 5].map(v => `<button class="choice${v === preset ? ' on' : ''}" data-action="pick-scale" data-value="${v}">${v}</button>`).join('')}
+        </div>
+        <div class="row space muted tiny"><span>${low}</span><span>${high}</span></div>
+      </div>`;
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Recovery</h2>
+        <div class="card">
+          <div class="row space"><strong>Sleep</strong><span class="accent" id="r-sleep-value">7.0 h</span></div>
+          <input type="range" id="r-sleep" min="3" max="11" step="0.5" value="7">
+        </div>
+        ${scale('r-energy', 'Energy', 'Flat', 'Great', 3)}
+        ${scale('r-soreness', 'Muscle soreness', 'None', 'Very sore', 2)}
+        ${scale('r-fatigue', 'General fatigue', 'Fresh', 'Wiped out', 2)}
+        <div class="card row space"><strong>Readiness</strong><span class="accent strong" id="readiness-preview">—</span></div>
+        <button class="btn primary" data-action="save-recovery">Save</button>
+      </div>`);
+    this.updateReadinessPreview();
+  },
+
+  cardioSheet() {
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Log cardio</h2>
+        <label>Type<select id="c-type">
+          ${['Incline treadmill walk', 'Treadmill run', 'Cycling', 'Elliptical', 'Walking outside', 'Other']
+            .map(m => `<option>${m}</option>`).join('')}
+        </select></label>
+        <div class="field-row">
+          <label>Minutes<input type="number" inputmode="numeric" id="c-minutes" value="15"></label>
+          <label>km<input type="number" inputmode="decimal" id="c-km" placeholder="—"></label>
+        </div>
+        <div class="field-row">
+          <label>km/h<input type="number" inputmode="decimal" id="c-speed" placeholder="—"></label>
+          <label>Incline %<input type="number" inputmode="decimal" id="c-incline" placeholder="—"></label>
+          <label>Avg HR<input type="number" inputmode="numeric" id="c-hr" placeholder="—"></label>
+        </div>
+        <button class="btn primary" data-action="save-cardio">Save</button>
+      </div>`);
+  },
+
+  renderLibraryResults(text) {
+    const node = document.getElementById('library-results');
+    if (!node) return;
+    const needle = (text || '').trim().toLowerCase();
+    const list = needle ? DATA.exercises.filter(e => e.name.toLowerCase().includes(needle)) : DATA.exercises;
+    node.innerHTML = list.map(e => `
+      <button class="list-row" data-action="open-exercise" data-id="${esc(e.id)}">
+        <div class="grow"><strong>${esc(e.name)}</strong>
+          <span class="muted tiny">${e.primary.map(m => MUSCLE_LABEL[m]).join(', ')} · ${e.equipment.map(q => EQUIPMENT_LABEL[q]).join(', ')}</span>
+        </div><span class="muted">›</span></button>`).join('');
+  },
+
+  screens: {}
+};
