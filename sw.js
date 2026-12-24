@@ -1,8 +1,8 @@
 /* Offline cache. Gyms have poor signal; the app must not need any. */
-const CACHE = 'zeegym-v2';
+const CACHE = 'zeegym-v3';
 const ASSETS = [
   './', './index.html', './css/app.css',
-  './js/data.js', './js/basicfit.js', './js/util.js', './js/lock.js',
+  './js/data.js', './js/basicfit.js', './js/pelvic.js', './js/util.js', './js/lock.js',
   './js/store.js', './js/art.js', './js/gym.js', './js/ui.js',
   './js/screens.js', './js/boot.js',
   './manifest.webmanifest',

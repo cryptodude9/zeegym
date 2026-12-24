@@ -38,6 +38,7 @@ const Store = {
         name: 'Zaheer', age: 25, heightCm: 180, currentWeightKg: 77, startWeightKg: 77,
         targetWeightKg: null, experience: 'returning', injuries: '', medicalNotes: '',
         gymName: 'Basic-Fit', dislikedExercises: [], massageDefault: 'wellness', showWarmup: true,
+        pelvicHold: 5,
         preferredCardio: ['Incline treadmill walk', 'Treadmill run'],
         dailyActivityNote: 'Mostly sitting', stepGoal: 8000, waterGoalML: 3000,
         proteinGoalG: 140, calorieTargetEnabled: false, calorieTarget: 2300,
@@ -60,6 +61,7 @@ const Store = {
     if (!s.cutShort) s.cutShort = {};          // templateID -> { date, reason, left }
     if (s.profile && s.profile.massageDefault === undefined) s.profile.massageDefault = 'wellness';
     if (s.profile && s.profile.showWarmup === undefined) s.profile.showWarmup = true;
+    if (s.profile && s.profile.pelvicHold === undefined) s.profile.pelvicHold = 5;
   },
 
   export() {
@@ -407,6 +409,42 @@ const Store = {
   },
 
   setSteps(steps) { this.activityDay().steps = Math.max(0, steps); this.save(); },
+
+  /* ---- pelvic floor ---- */
+
+  recordPelvicSession(date) {
+    const day = this.activityDay(date);
+    day.pelvic = (day.pelvic || 0) + 1;
+    this.save();
+  },
+
+  pelvicToday() { return this.activityDay().pelvic || 0; },
+
+  pelvicLast7Days() {
+    const out = [];
+    for (let offset = 6; offset >= 0; offset--) {
+      const d = new Date();
+      d.setDate(d.getDate() - offset);
+      const day = this.state.activity[dayKey(d)];
+      out.push({ date: d, value: day && day.pelvic ? day.pelvic : 0 });
+    }
+    return out;
+  },
+
+  /* Days in a row with at least one session, counting back from today. */
+  pelvicStreak() {
+    let streak = 0;
+    for (let offset = 0; offset < 400; offset++) {
+      const d = new Date();
+      d.setDate(d.getDate() - offset);
+      const day = this.state.activity[dayKey(d)];
+      const done = day && day.pelvic ? day.pelvic : 0;
+      if (done > 0) { streak++; continue; }
+      if (offset === 0) continue;        // today may simply not have started yet
+      break;
+    }
+    return streak;
+  },
 
   markMobilityDone(routineID) {
     const day = this.activityDay();

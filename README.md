@@ -69,7 +69,9 @@ anything owed from a cut-short session.
 names, the exercise library, history.
 **Progress** · weight chart with a 7-day trend, measurements, strength per exercise, personal
 records, progress photos with before/after, monthly totals.
-**Activity** · steps, cardio log, massage-chair log, six mobility routines.
+**Activity** · steps, cardio log, massage-chair log, six mobility routines, and a guided
+pelvic-floor trainer (slow holds then quick flicks, with a countdown ring, a daily target and a
+streak). The pelvic floor is part of the core and trains like any other muscle.
 **Nutrition** · protein, water, meals, cheap protein staples, meal ideas.
 **Profile** (the ☰ icon on Home) · details, goals, recovery and readiness, **security**, backup, erase.
 
@@ -149,6 +151,7 @@ js/data.js              35 exercises, technique detail, programme, mobility, foo
 js/basicfit.js          which machine and which zone per exercise, warm-ups, cooldowns,
                         massage-chair programmes
 js/lock.js              PIN lock, AES-GCM encryption, auto-lock
+js/pelvic.js            pelvic-floor protocol and guided trainer
 js/util.js              formatting, readiness, audio, IndexedDB photos
 js/store.js             persistence, progression engine, coaching engine
 js/art.js               animated SVG figures, muscle maps, charts

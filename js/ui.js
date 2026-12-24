@@ -107,6 +107,7 @@ const App = {
   /* ---- navigation ---- */
 
   navigate(name, params) {
+    if (this.view.name === 'pelvic' && name !== 'pelvic') PelvicTrainer.abandon();
     this.stack.push(this.view);
     this.view = { name, params: params || {} };
     window.scrollTo(0, 0);
@@ -120,6 +121,7 @@ const App = {
   },
 
   setTab(name) {
+    if (this.view.name === 'pelvic') PelvicTrainer.abandon();
     this.stack = [];
     this.view = { name, params: {} };
     window.scrollTo(0, 0);
@@ -269,6 +271,32 @@ const App = {
     }
   },
 
+  refreshPelvic() {
+    const t = PelvicTrainer;
+    if (!t.state || t.state.done) return;
+    const count = document.getElementById('pelvic-count');
+    if (!count) return;
+    const squeezing = t.state.phase === 'squeeze' && t.state.block !== 'gap';
+    count.textContent = Math.ceil(t.remaining());
+    const label = document.getElementById('pelvic-label');
+    if (label) label.textContent = t.label();
+    const sub = document.getElementById('pelvic-sub');
+    if (sub) sub.textContent = t.subLabel();
+    const eyebrow = document.querySelector('.center-stack .eyebrow');
+    if (eyebrow) {
+      eyebrow.textContent = t.counter();
+      eyebrow.classList.toggle('accent', squeezing);
+      eyebrow.classList.toggle('muted', !squeezing);
+    }
+    const ring = document.getElementById('pelvic-ring');
+    if (ring) {
+      const circumference = 2 * Math.PI * 92;
+      const fraction = squeezing ? t.progress() : 1 - t.progress();
+      ring.setAttribute('stroke-dashoffset', circumference * (1 - fraction));
+      ring.setAttribute('stroke', squeezing ? ACCENT : ACCENT2);
+    }
+  },
+
   primeSetEntry() {
     const e = Gym.current();
     if (!e) return;
@@ -316,6 +344,14 @@ const App = {
         this.toast('Auto-lock updated');
         break;
       }
+
+      case 'pelvic-start': PelvicTrainer.start(Store.profile.pelvicHold); this.render(); break;
+      case 'pelvic-pause': PelvicTrainer.togglePause(); break;
+      case 'pelvic-stop':
+        this.confirmModal('Stop this session? Nothing is logged unless you finish it.', 'Stop',
+                          () => { PelvicTrainer.abandon(); this.render(); }, true);
+        break;
+      case 'pelvic-rate': PelvicTrainer.rateAndClose(value); this.render(); break;
 
       case 'tab': this.setTab(target.getAttribute('data-tab')); break;
       case 'back': this.back(); break;

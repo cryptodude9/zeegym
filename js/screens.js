@@ -570,6 +570,15 @@ App.screens.activity = function () {
           <p class="muted small">${nl2br(TEXT.inclineVsRun)}</p></details>
       </div>
 
+      <button class="card list-row" data-action="nav" data-screen="pelvic" data-title="Pelvic floor">
+        <div class="grow">
+          <strong>Pelvic floor</strong>
+          <span class="muted tiny">${Store.pelvicToday()} of ${PELVIC_PROTOCOL.sessionsPerDay} sessions today${Store.pelvicStreak() > 1 ? ' · ' + Store.pelvicStreak() + '-day streak' : ''}</span>
+          <span class="muted small">Two and a half minutes. Trainable like any other muscle, and almost nobody trains it.</span>
+        </div>
+        <span class="muted">›</span>
+      </button>
+
       <div class="card">
         <h3>Massage chair</h3>
         <p class="muted small">Relax &amp; Recover zone, 10 minutes a programme. Logged at the end of a session.</p>
@@ -615,6 +624,133 @@ App.screens.mobility = function (params) {
         <ol class="numbered">${routine.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
       </div>
       <button class="btn primary" data-action="mobility-done" data-id="${esc(routine.id)}">Mark routine as done</button>
+    </div>`;
+};
+
+/* ---------------- Pelvic floor ---------------- */
+
+App.screens.pelvic = function () {
+  const t = PelvicTrainer;
+
+  if (t.state && t.state.done) {
+    return `
+      <div class="pad center-stack">
+        <p class="big-check">✓</p>
+        <h1>Session done</h1>
+        <p class="muted center">${Store.pelvicToday()} of ${PELVIC_PROTOCOL.sessionsPerDay} today.
+          ${Store.pelvicToday() >= PELVIC_PROTOCOL.sessionsPerDay
+            ? 'That is the day covered.'
+            : 'Fit the next one in whenever — sitting at a desk works fine.'}</p>
+        <div class="card">
+          <h3>How was the hold?</h3>
+          <p class="muted small">This sets the length next time. Right now: ${Store.profile.pelvicHold}s.</p>
+          <div class="choice-row">
+            <button class="choice" data-action="pelvic-rate" data-value="easy">Easy</button>
+            <button class="choice on" data-action="pelvic-rate" data-value="ok">About right</button>
+            <button class="choice" data-action="pelvic-rate" data-value="hard">Too hard</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  if (t.state) {
+    const squeezing = t.state.phase === 'squeeze' && t.state.block !== 'gap';
+    const radius = 92;
+    const circumference = 2 * Math.PI * radius;
+    const fraction = squeezing ? t.progress() : 1 - t.progress();
+    return `
+      <div class="pad center-stack">
+        <p class="eyebrow ${squeezing ? 'accent' : 'muted'}">${esc(t.counter())}</p>
+        <div class="timer">
+          <svg viewBox="0 0 200 200">
+            <circle cx="100" cy="100" r="${radius}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="13"/>
+            <circle id="pelvic-ring" cx="100" cy="100" r="${radius}" fill="none"
+                    stroke="${squeezing ? ACCENT : ACCENT2}" stroke-width="13" stroke-linecap="round"
+                    transform="rotate(-90 100 100)"
+                    stroke-dasharray="${circumference}"
+                    stroke-dashoffset="${circumference * (1 - fraction)}"/>
+          </svg>
+          <div class="timer-text">
+            <strong id="pelvic-count">${Math.ceil(t.remaining())}</strong>
+            <span id="pelvic-label">${esc(t.label())}</span>
+          </div>
+        </div>
+        <p class="center muted" id="pelvic-sub">${esc(t.subLabel())}</p>
+        <div class="row gap">
+          <button class="btn ghost" data-action="pelvic-pause">${t.paused ? 'Resume' : 'Pause'}</button>
+          <button class="btn ghost" data-action="pelvic-stop">Stop</button>
+        </div>
+        <p class="muted tiny center">Breathe normally. Nothing should move on the outside —
+          not the glutes, not the stomach, not the thighs.</p>
+      </div>`;
+  }
+
+  const week = Store.pelvicLast7Days();
+  return `
+    <div class="pad">
+      <div class="card">
+        <div class="row space">
+          <div class="grow">
+            <h3>Today</h3>
+            <p class="big">${Store.pelvicToday()} <span class="muted small">/ ${PELVIC_PROTOCOL.sessionsPerDay} sessions</span></p>
+          </div>
+          ${Store.pelvicStreak() > 1 ? `<div class="right"><strong class="accent">${Store.pelvicStreak()}</strong>
+            <span class="muted tiny">day streak</span></div>` : ''}
+        </div>
+        <div class="bar"><span style="width:${Math.min(100, Store.pelvicToday() / PELVIC_PROTOCOL.sessionsPerDay * 100)}%"></span></div>
+        <button class="btn primary" data-action="pelvic-start">START A SESSION · ${Store.profile.pelvicHold}s HOLDS</button>
+        <p class="muted tiny center">About two and a half minutes. Sitting, standing or lying all work.</p>
+      </div>
+
+      <div class="card">
+        <h3>Last 7 days</h3>
+        ${barChartSVG(week, { target: PELVIC_PROTOCOL.sessionsPerDay })}
+        <p class="muted small">Three short sessions a day beats one long one. Give it eight to twelve weeks
+          before you judge whether it is working — it is a muscle, and muscles take that long.</p>
+      </div>
+
+      <div class="card">
+        <h3>Finding the right muscles</h3>
+        <ul class="bullets">${PELVIC_FIND.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      </div>
+
+      <div class="card">
+        <h3>The session</h3>
+        <ol class="numbered">
+          <li><strong>Slow holds</strong> — squeeze and lift, hold ${Store.profile.pelvicHold} seconds,
+            then let go completely for the same time. ${PELVIC_PROTOCOL.slowReps} reps. This builds endurance.</li>
+          <li><strong>Thirty seconds off.</strong></li>
+          <li><strong>Quick flicks</strong> — one second on, one second off, ${PELVIC_PROTOCOL.quickReps} reps.
+            This builds the fast response you need the moment an urge arrives.</li>
+        </ol>
+        <p class="muted small">The app counts you through both blocks with a sound and a buzz at each change,
+          so you can do it with the phone in your pocket.</p>
+      </div>
+
+      <div class="card">
+        <h3>Common mistakes</h3>
+        <ul class="bullets danger-bullets">${PELVIC_MISTAKES.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+      </div>
+
+      <div class="card">
+        <h3>When an urge hits</h3>
+        <ol class="numbered">${PELVIC_URGE.map(x => `<li>${esc(x)}</li>`).join('')}</ol>
+      </div>
+
+      <div class="card">
+        <h3>Evening habits</h3>
+        <p class="muted small">Be honest with yourself here — these often matter more than the exercises.</p>
+        ${NIGHT_HABITS.map(h => `
+          <div class="history-row">
+            <strong>${esc(h.title)}</strong>
+            <span class="muted small">${esc(h.detail)}</span>
+          </div>`).join('')}
+      </div>
+
+      <div class="card warn-card">
+        <h3>Worth saying</h3>
+        <p class="small">${esc(PELVIC_CAVEAT)}</p>
+      </div>
     </div>`;
 };
 

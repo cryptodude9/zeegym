@@ -29,12 +29,12 @@ window.btoa = global.btoa; window.atob = global.atob;
 global.TextEncoder = require('util').TextEncoder;
 global.TextDecoder = require('util').TextDecoder;
 
-const files = ['js/data.js','js/basicfit.js','js/util.js','js/lock.js','js/store.js',
+const files = ['js/data.js','js/basicfit.js','js/pelvic.js','js/util.js','js/lock.js','js/store.js',
                'js/art.js','js/gym.js','js/ui.js','js/screens.js'];
 const src = files.map(f => fs.readFileSync(f,'utf8')).join('\n');
 const run = new Function('window','document','navigator','localStorage','requestAnimationFrame',
   'cancelAnimationFrame','prompt','confirm','FileReader','Blob','btoa','atob','TextEncoder','TextDecoder',
-  src + '\n; return {App, Store, Gym, Coach, Progression, DATA, GymScreens, Figures, Vault, BASIC_FIT_KIT, kitLine, warmupFor};');
+  src + '\n; return {App, Store, Gym, Coach, Progression, DATA, GymScreens, Figures, Vault, BASIC_FIT_KIT, kitLine, warmupFor, PelvicTrainer, PELVIC_PROTOCOL};');
 const api = run(window, window.document, window.navigator, window.localStorage,
   global.requestAnimationFrame, global.cancelAnimationFrame, global.prompt, global.confirm,
   window.FileReader, window.Blob, global.btoa, global.atob, global.TextEncoder, global.TextDecoder);
@@ -284,6 +284,36 @@ check('coach insights all render', () => {
 check('export round-trip', () => {
   const dump = Store.export();
   if (!Store.import(dump)) throw new Error('import failed');
+});
+
+console.log('— pelvic floor —');
+check('screen renders', () => { App.view = { name: 'pelvic', params: {} }; App.render();
+  if (!document.getElementById('app').innerHTML.includes('Slow holds')) throw new Error('protocol missing'); });
+check('guided session counts through both blocks', () => {
+  const T = api.PelvicTrainer, P = api.PELVIC_PROTOCOL;
+  const before = Store.pelvicToday();
+  T.start(5);
+  App.render();
+  if (T.state.block !== 'slow' || T.state.phase !== 'squeeze') throw new Error('bad start');
+  let guard = 0;
+  while (!T.state.done && guard++ < 200) { T.state.endsAt = Date.now() - 1; T.advance(); }
+  if (!T.state.done) throw new Error('never finished');
+  if (Store.pelvicToday() !== before + 1) throw new Error('session not logged');
+  App.render();
+  T.rateAndClose('easy');
+  if (Store.profile.pelvicHold !== 6) throw new Error('hold did not progress: ' + Store.profile.pelvicHold);
+  T.start(5); T.rateAndClose('hard');
+  if (Store.profile.pelvicHold !== 5) throw new Error('hold did not ease back');
+  T.abandon();
+});
+check('streak and weekly chart', () => {
+  if (Store.pelvicStreak() < 1) throw new Error('no streak');
+  if (Store.pelvicLast7Days().length !== 7) throw new Error('chart wrong length');
+});
+check('leaving the screen stops the timer', () => {
+  api.PelvicTrainer.start(5);
+  App.setTab('home');
+  if (api.PelvicTrainer.state) throw new Error('trainer left running');
 });
 
 console.log('— security —');
