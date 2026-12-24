@@ -43,6 +43,13 @@ function sameDay(a, b) {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
+/* "45s" or "5 min" — a button label, not a countdown. */
+function timerLabel(seconds) {
+  if (seconds < 60) return seconds + 's';
+  const minutes = seconds / 60;
+  return (Math.round(minutes * 10) / 10) + ' min';
+}
+
 /* A single number when the range has no spread, e.g. technique sets. */
 function repRange(p) {
   return p.repLow === p.repHigh ? String(p.repLow) : p.repLow + '\u2013' + p.repHigh;
@@ -149,7 +156,7 @@ const PhotoDB = {
       tx.onerror = () => resolve(false);
     });
   },
-  async all() {
+  async allRaw() {
     const db = await this.open();
     if (!db) return [];
     return new Promise(resolve => {
@@ -158,6 +165,18 @@ const PhotoDB = {
       request.onsuccess = () => resolve(request.result || []);
       request.onerror = () => resolve([]);
     });
+  },
+
+  /* Decrypted for display. A photo that cannot be decrypted is left out
+     rather than shown broken. */
+  async all() {
+    const raw = await this.allRaw();
+    const out = [];
+    for (const record of raw) {
+      const data = await PhotoVault.unwrap(record);
+      if (data) out.push({ id: record.id, date: record.date, pose: record.pose, data });
+    }
+    return out;
   },
   async remove(id) {
     const db = await this.open();

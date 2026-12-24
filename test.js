@@ -18,16 +18,28 @@ global.requestAnimationFrame = cb => setTimeout(() => cb(Date.now()), 16);
 global.cancelAnimationFrame = id => clearTimeout(id);
 global.setInterval = window.setInterval.bind(window);
 
-const files = ['js/data.js','js/util.js','js/store.js','js/art.js','js/gym.js','js/ui.js','js/screens.js'];
+// jsdom has no WebCrypto; the real browser does.
+try {
+  Object.defineProperty(window, 'crypto',
+    { value: require('crypto').webcrypto, configurable: true, writable: true });
+} catch (e) { console.log('  (no WebCrypto in this test runtime)'); }
+global.btoa = s => Buffer.from(s, 'binary').toString('base64');
+global.atob = s => Buffer.from(s, 'base64').toString('binary');
+window.btoa = global.btoa; window.atob = global.atob;
+global.TextEncoder = require('util').TextEncoder;
+global.TextDecoder = require('util').TextDecoder;
+
+const files = ['js/data.js','js/basicfit.js','js/util.js','js/lock.js','js/store.js',
+               'js/art.js','js/gym.js','js/ui.js','js/screens.js'];
 const src = files.map(f => fs.readFileSync(f,'utf8')).join('\n');
 const run = new Function('window','document','navigator','localStorage','requestAnimationFrame',
-  'cancelAnimationFrame','prompt','confirm','FileReader','Blob',
-  src + '\n; return {App, Store, Gym, Coach, Progression, DATA, GymScreens, Figures};');
+  'cancelAnimationFrame','prompt','confirm','FileReader','Blob','btoa','atob','TextEncoder','TextDecoder',
+  src + '\n; return {App, Store, Gym, Coach, Progression, DATA, GymScreens, Figures, Vault, BASIC_FIT_KIT, kitLine, warmupFor};');
 const api = run(window, window.document, window.navigator, window.localStorage,
   global.requestAnimationFrame, global.cancelAnimationFrame, global.prompt, global.confirm,
-  window.FileReader, window.Blob);
+  window.FileReader, window.Blob, global.btoa, global.atob, global.TextEncoder, global.TextDecoder);
 
-const { App, Store, Gym, Coach, Progression, DATA } = api;
+const { App, Store, Gym, Coach, Progression, DATA, Vault } = api;
 let failures = 0;
 const check = (label, fn) => {
   try { fn(); console.log('  ok   ' + label); }
@@ -78,10 +90,46 @@ check('recommendations present', () => {
   const legPress = Gym.state.exercises.find(e => e.exerciseID === 'leg_press');
   if (!legPress.recommendationReason.includes('old records')) throw new Error('bad reason: ' + legPress.recommendationReason);
 });
-check('begin starts clock', () => {
+check('begin goes to the warm-up and starts the clock', () => {
   Gym.begin();
   if (!Gym.state.startedAt) throw new Error('no start time');
+  if (Gym.state.phase !== 'warmup') throw new Error('phase ' + Gym.state.phase);
+});
+check('warm-up has raise, mobilise and rehearse', () => {
+  const parts = Gym.warmup().parts.map(p => p.title);
+  if (parts.join() !== 'Raise,Mobilise,Rehearse') throw new Error(parts.join());
+  if (!Gym.warmupItems().length) throw new Error('no items');
+  App.render();
+});
+check('warm-up item ticks off', () => {
+  const key = Gym.warmupItems()[0].key;
+  Gym.toggleWarmupItem(key);
+  if (!Gym.state.warmupDone.includes(key)) throw new Error('not recorded');
+});
+check('step timer runs', () => {
+  Gym.startTimer('step', 60, 'Easy bike');
+  if (Gym.timerRemaining() <= 0) throw new Error('no time');
+  Gym.toggleTimer();
+  if (!Gym.timerPaused()) throw new Error('not paused');
+  Gym.toggleTimer(); Gym.stopTimer();
+  if (Gym.state.timer) throw new Error('not cleared');
+});
+check('warm-up finishes into lifting', () => {
+  Gym.finishWarmup(false);
   if (Gym.state.phase !== 'exercise') throw new Error('phase ' + Gym.state.phase);
+});
+check('machine named for every exercise', () => {
+  const missing = DATA.exercises.filter(e => !api.BASIC_FIT_KIT[e.id]);
+  if (missing.length) throw new Error('no kit for ' + missing.map(m => m.id).join(', '));
+  const line = api.kitLine('rdl_db');
+  if (!line.startsWith('No machine')) throw new Error('dumbbell RDL should need no machine: ' + line);
+  if (!api.kitLine('leg_press').startsWith('Leg Press machine')) throw new Error('leg press machine name');
+});
+check('machine busy: do this later', () => {
+  const first = Gym.current().exerciseID;
+  Gym.doLater();
+  if (Gym.current().exerciseID === first) throw new Error('did not move on');
+  if (Gym.state.exercises[Gym.state.exercises.length - 1].exerciseID !== first) throw new Error('not requeued');
 });
 check('weight adjust + manual note', () => {
   const before = Gym.current().workingWeight;
@@ -97,7 +145,7 @@ check('swap exercise', () => {
 });
 check('full workout: every set of every exercise', () => {
   let guard = 0;
-  while (Gym.state.phase !== 'finished' && guard++ < 200) {
+  while (Gym.state.phase !== 'wrapup' && guard++ < 300) {
     const phase = Gym.state.phase;
     if (phase === 'exercise') { Gym.startSet(); }
     else if (phase === 'setEntry') {
@@ -109,17 +157,77 @@ check('full workout: every set of every exercise', () => {
     else throw new Error('unexpected phase ' + phase);
     App.render();
   }
-  if (Gym.state.phase !== 'finished') throw new Error('never finished, guard=' + guard);
+  if (Gym.state.phase !== 'wrapup') throw new Error('never reached wrap-up, guard=' + guard);
+});
+check('wrap-up: cooldown, massage, summary', () => {
+  App.render();
+  const cooldown = Gym.cooldownItems();
+  if (!cooldown.length) throw new Error('no cooldown');
+  Gym.toggleWrapItem(cooldown[0].key);
+  Gym.setMassage('wellness', 10);
+  if (!Gym.state.massage) throw new Error('massage not set');
+  Gym.state.cardio = { modality: 'Incline treadmill walk', minutes: 15 };
+  Gym.toSummary();
+  if (Gym.state.phase !== 'finished') throw new Error('phase ' + Gym.state.phase);
+  App.render();
 });
 check('summary counts', () => {
   if (Gym.completedSets() !== Gym.plannedSets()) throw new Error(Gym.completedSets() + '/' + Gym.plannedSets());
   if (Gym.totalReps() <= 0) throw new Error('no reps');
 });
-check('finish saves session', () => {
+check('finish saves session with extras', () => {
   const before = Store.completedSessions().length;
   Gym.finish();
   if (Store.completedSessions().length !== before + 1) throw new Error('not saved');
   if (Store.state.active !== null) throw new Error('active not cleared');
+  const saved = Store.completedSessions()[0];
+  if (!saved.massage) throw new Error('massage not saved');
+  if (!saved.cardio) throw new Error('cardio not saved');
+  if (Store.missedFor('lower').length) throw new Error('nothing should be owed');
+});
+
+console.log('— short sessions and cut-short recovery —');
+check('30-minute version keeps only the main lifts', () => {
+  Gym.build(Store.template('upper'), { budget: 30 });
+  const ids = Gym.state.exercises.map(e => e.exerciseID);
+  if (ids.includes('biceps_curl_db')) throw new Error('accessory survived: ' + ids.join(','));
+  if (!ids.includes('machine_chest_press')) throw new Error('dropped a main lift');
+  if (!Gym.state.dropped.length) throw new Error('nothing reported as dropped');
+});
+check('45-minute version keeps the key accessories', () => {
+  Gym.build(Store.template('upper'), { budget: 45 });
+  const ids = Gym.state.exercises.map(e => e.exerciseID);
+  if (!ids.includes('lateral_raise_db')) throw new Error('lost the lateral raise');
+  if (ids.includes('triceps_pushdown')) throw new Error('kept an accessory it should drop');
+});
+check('gym closing early: what is left is recorded', () => {
+  Gym.build(Store.template('upper'));
+  Gym.begin();
+  Gym.finishWarmup(true);
+  Gym.startSet();
+  Gym.completeSet(20, 10, 2, '');
+  Gym.endRest();
+  Gym.endEarly('gymClosing');
+  if (Gym.state.phase !== 'wrapup') throw new Error('phase ' + Gym.state.phase);
+  if (!Gym.state.missedOnEnd.length) throw new Error('nothing recorded as missed');
+  Gym.toSummary();
+  Gym.finish();
+  const owed = Store.missedFor('upper');
+  if (!owed.length) throw new Error('nothing owed afterwards');
+  if (Store.cutShortFor('upper').reason !== 'gymClosing') throw new Error('reason lost');
+});
+check('owed exercises come back and survive a short session', () => {
+  Gym.build(Store.template('upper'), { budget: 45 });
+  const owed = Gym.state.exercises.filter(e => e.owed);
+  if (!owed.length) throw new Error('owed work not carried into the next session');
+  Store.state.active = null;
+});
+check('coach mentions the cut-short session', () => {
+  Store.recordCutShort('upper', 'gymClosing', ['triceps_pushdown', 'biceps_curl_db']);
+  const insight = Coach.insights().find(i => i.id === 'owed_upper');
+  if (!insight) throw new Error('no insight');
+  if (!insight.message.includes('gym closed early')) throw new Error('wrong reason: ' + insight.message);
+  Store.clearMissed('upper');
 });
 check('progression reacts to the logged session', () => {
   const p = Store.template('lower').prescriptions.find(x => x.exerciseID === 'leg_press');
@@ -178,10 +286,74 @@ check('export round-trip', () => {
   if (!Store.import(dump)) throw new Error('import failed');
 });
 
+console.log('— security —');
+const asyncChecks = [];
+asyncChecks.push(['app lock encrypts, unlocks and turns off', async () => {
+  const before = Store.sessions().length;
+  await Vault.enable('123456secret', Store.state, 5);
+  const raw = localStorage.getItem('zeegym.v1');
+  if (raw.includes('Machine Chest Press')) throw new Error('data left in the clear');
+  if (!raw.includes('zeegymEncrypted')) throw new Error('not an encrypted envelope');
+  Vault.lock();
+  const bad = await Vault.unlock('wrongwrong');
+  if (bad.ok) throw new Error('wrong PIN accepted');
+  const good = await Vault.unlock('123456secret');
+  if (!good.ok) throw new Error('right PIN refused');
+  if (!good.state || !Array.isArray(good.state.sessions)) throw new Error('state not recovered');
+  if (good.state.sessions.length !== before) throw new Error('lost sessions through encryption');
+  Store.load(good.state);
+  await Vault.disable(Store.state);
+  if (localStorage.getItem('zeegym.v1').includes('zeegymEncrypted')) throw new Error('still encrypted');
+}]);
+asyncChecks.push(['encrypted save keeps working while unlocked', async () => {
+  await Vault.enable('654321secret', Store.state, 5);
+  Store.addMeasurement({ date: new Date().toISOString(), weightKg: 75.5 });
+  await Vault.writeChain;
+  const raw = localStorage.getItem('zeegym.v1');
+  if (raw.includes('75.5')) throw new Error('plaintext leaked into storage');
+  Vault.lock();
+  const result = await Vault.unlock('654321secret');
+  if (!result.ok) throw new Error('cannot reopen');
+  if (!result.state.measurements.some(m => m.weightKg === 75.5)) throw new Error('save lost');
+  Store.load(result.state);
+  await Vault.disable(Store.state);
+}]);
+
+check('import rejects junk', () => {
+  if (Store.import('not json')) throw new Error('accepted rubbish');
+  if (Store.import('{"a":1}')) throw new Error('accepted a file with no profile');
+  if (Store.import('[]')) throw new Error('accepted an array');
+});
+check('import keeps only known fields', () => {
+  const dump = JSON.parse(Store.export());
+  dump.evil = { nasty: true };
+  dump.profile.evil = '<img src=x onerror=alert(1)>';
+  if (!Store.import(JSON.stringify(dump))) throw new Error('rejected a good file');
+  if (Store.state.evil) throw new Error('unknown top-level field kept');
+  if (Store.state.profile.evil) throw new Error('unknown profile field kept');
+});
+check('rendered text is escaped', () => {
+  Store.profile.name = '<img src=x onerror="window.pwned=1">';
+  Store.addMeal({ name: '<script>window.pwned=1</script>', proteinG: 10, calories: 50 });
+  App.view = { name: 'home', params: {} }; App.render();
+  App.view = { name: 'nutrition', params: {} }; App.render();
+  const html = document.getElementById('app').innerHTML;
+  if (html.includes('onerror="window.pwned')) throw new Error('attribute injected');
+  if (document.querySelector('#app script')) throw new Error('script element injected');
+  if (window.pwned) throw new Error('script executed');
+  Store.profile.name = 'Zaheer';
+});
+
 console.log('— final render pass —');
 ['home','progress','activity','nutrition','profile','workout'].forEach(name => {
   check('re-render ' + name, () => { App.view={name,params:{}}; App.render(); });
 });
 
-console.log(failures ? '\n' + failures + ' FAILURE(S)' : '\nAll checks passed');
-process.exit(failures ? 1 : 0);
+(async () => {
+  for (const [label, fn] of asyncChecks) {
+    try { await fn(); console.log('  ok   ' + label); }
+    catch (e) { failures++; console.log('  FAIL ' + label + ' → ' + e.message); }
+  }
+  console.log(failures ? '\n' + failures + ' FAILURE(S)' : '\nAll checks passed');
+  process.exit(failures ? 1 : 0);
+})();

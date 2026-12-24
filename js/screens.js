@@ -122,6 +122,23 @@ App.screens.home = function () {
           </div>`).join('')}
       </div>` : ''}
 
+      ${(() => {
+        const owing = DATA.templates
+          .map(t => ({ t, cut: Store.cutShortFor(t.id), missed: Store.missedFor(t.id) }))
+          .filter(x => x.missed.length);
+        if (!owing.length) return '';
+        return owing.map(x => `
+          <div class="card warn-card">
+            <h3>${esc(x.t.name)} was cut short</h3>
+            <p class="small">${x.cut && x.cut.reason === 'gymClosing'
+              ? 'The gym closed before you finished.'
+              : 'You stopped before finishing.'} Still owed:
+              <strong>${esc(x.missed.map(id => Store.exerciseName(id)).join(', '))}</strong>.</p>
+            <p class="muted small">They are already queued for your next ${esc(x.t.name)} and will survive
+              even a 45-minute version. Nothing to do now.</p>
+          </div>`).join('');
+      })()}
+
       ${questions.length ? `<div class="card">
         <h3>Check these in the gym</h3>
         <p class="muted small">Your old records had a few gaps.</p>
@@ -207,6 +224,7 @@ App.screens.template = function (params) {
             <div class="grow"><strong>${esc(def.name)}</strong>
               <span class="muted tiny">${p.sets} × ${repRange(p)} · ${p.restSeconds}s rest · RIR ${esc(p.rirTarget)}</span>
               <span class="accent tiny">${def.primary.map(m => MUSCLE_LABEL[m]).join(', ')}</span>
+              <span class="muted tiny">${esc(kitLine(def.id))}</span>
               ${p.isTechniqueWork ? '<span class="pill pill-blue">Technique work</span>' : ''}
             </div><span class="muted">›</span></button>`;
         }).join('')}
@@ -243,6 +261,17 @@ App.screens.exercise = function (params) {
         <span class="pill pill-blue">${esc(difficultyLabel(def))}</span>
         <span class="pill">${def.equipment.map(q => EQUIPMENT_LABEL[q]).join(', ')}</span>
       </div>
+
+      ${(() => {
+        const kit = kitFor(def.id);
+        if (!kit) return '';
+        return `<div class="card kit-card">
+          <h3>${kit.machine ? 'Machine' : 'No machine needed'}</h3>
+          <strong>${esc(kit.machine || kit.kit)}</strong>
+          <p class="muted small">${kit.machine ? esc(kit.kit) + ' · ' : ''}${esc(kit.zone)}</p>
+          ${kit.varies ? `<p class="warn small">${esc(kit.varies)}</p>` : ''}
+        </div>`;
+      })()}
 
       <div class="card">
         <h3>Where you should feel it</h3>
@@ -542,6 +571,20 @@ App.screens.activity = function () {
       </div>
 
       <div class="card">
+        <h3>Massage chair</h3>
+        <p class="muted small">Relax &amp; Recover zone, 10 minutes a programme. Logged at the end of a session.</p>
+        <p class="big blue">${Store.massageMinutesThisWeek()} <span class="muted small">min this week</span></p>
+        ${Store.massageSessions().length
+          ? Store.massageSessions().slice(0, 4).map(m => `
+              <div class="row space"><span class="muted small">${fmtShortDate(m.date)}</span>
+                <span>${esc((MASSAGE_PROGRAMS.find(p => p.id === m.program) || {}).name || 'Massage')} · ${m.minutes} min</span>
+              </div>`).join('')
+          : '<p class="muted small">Nothing logged yet.</p>'}
+        <details><summary>Does it actually help?</summary>
+          <p class="muted small">${nl2br(MASSAGE_NOTE)}</p></details>
+      </div>
+
+      <div class="card">
         <h3>Mobility and posture</h3>
         <p class="muted small">5–10 minutes, any day, especially non-gym days.</p>
         ${DATA.mobility.map(r => `
@@ -689,6 +732,8 @@ App.screens.profile = function () {
           <label>Steps<input type="number" inputmode="numeric" data-bind="stepGoal" value="${profile.stepGoal}"></label>
         </div>
         <p class="muted tiny">Recommended from your bodyweight: ${Store.recommendedProtein()} g protein, ${Store.recommendedWater()} ml water.</p>
+        <label class="row space"><span>Show the warm-up before lifting</span>
+          <input type="checkbox" data-bind-check="showWarmup" ${profile.showWarmup !== false ? 'checked' : ''}></label>
         <label class="row space"><span>Track calories too</span>
           <input type="checkbox" data-bind-check="calorieTargetEnabled" ${profile.calorieTargetEnabled ? 'checked' : ''}></label>
         ${profile.calorieTargetEnabled ? `<label>Calorie target<input type="number" inputmode="numeric" data-bind="calorieTarget" value="${profile.calorieTarget}"></label>` : ''}
@@ -701,6 +746,47 @@ App.screens.profile = function () {
           <div class="tile"><strong class="blue">${recovery.sleepHours.toFixed(1)} h</strong><span>Sleep</span></div>
         </div>` : '<p class="muted small">Log how you feel and the app adjusts the session — lighter when you are wiped out, full effort when you are fresh.</p>'}
         <button class="btn ghost" data-action="recovery-sheet">Log today's recovery</button>
+      </div>
+
+      <div class="card">
+        <h3>Security</h3>
+        ${Vault.isOn ? `
+          <p class="accent strong">🔒 App lock is on</p>
+          <p class="muted small">Everything is encrypted on this phone with a key made from your PIN.</p>
+          <div class="row space">
+            <span class="muted">Lock after</span>
+            <span>${Vault.autoLockMinutes() === 0 ? 'Never' : Vault.autoLockMinutes() + ' min in the background'}</span>
+          </div>
+          <div class="choice-row scroll">
+            ${[0, 1, 5, 15, 60].map(m => `<button class="choice${Vault.autoLockMinutes() === m ? ' on' : ''}"
+              data-action="autolock" data-value="${m}">${m === 0 ? 'Never' : m + 'm'}</button>`).join('')}
+          </div>
+          <button class="btn ghost" data-action="lock-now">Lock now</button>
+          <button class="btn ghost" data-action="lock-setup">Change PIN</button>
+          <button class="link danger center" data-action="lock-off">Turn the lock off</button>
+        ` : `
+          <p class="muted small">Right now anyone who picks up your unlocked phone can open ZeeGym and read
+            your training history, weight and measurements.</p>
+          <button class="btn primary" data-action="lock-setup">Turn on the app lock</button>
+          <p class="muted tiny">Adds a PIN and encrypts everything stored on this phone, including progress
+            photos. No recovery if you forget it, so export a backup first.</p>
+        `}
+        <details><summary>What is and is not protected</summary>
+          <div class="muted small">
+            <p><strong>Your data never leaves this phone.</strong> ZeeGym has no account, no server and makes
+              no network requests once it has loaded. Nothing is sent to me, to GitHub or to anyone else.</p>
+            <p><strong>The code being public does not expose your data.</strong> The GitHub repository holds the
+              app, not your training log. Someone opening the public address gets an empty app with their own
+              blank storage.</p>
+            <p><strong>With the lock on:</strong> history, bodyweight, measurements, notes and photos are
+              encrypted (AES-GCM, key stretched from your PIN with PBKDF2). Unreadable without the PIN.</p>
+            <p><strong>What a lock cannot do:</strong> protect you while the app is open and unlocked, or stop
+              someone who copies the encrypted data off the phone and attacks it offline over days. A longer
+              passphrase is the answer to that, not a 6-digit PIN.</p>
+            <p><strong>Backups are plain text.</strong> An exported backup file is not encrypted — keep it
+              somewhere you trust.</p>
+          </div>
+        </details>
       </div>
 
       <div class="card">

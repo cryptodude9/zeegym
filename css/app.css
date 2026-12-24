@@ -171,6 +171,7 @@ textarea{resize:vertical;line-height:1.4}
 
 .choice-row{display:flex;gap:8px;margin:8px 0}
 .choice-row.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:4px}
+.choice-row.scroll .choice{flex:0 0 auto;white-space:nowrap;padding-left:14px;padding-right:14px}
 .choice{flex:1;min-width:44px;background:var(--raised);border:1px solid var(--stroke);border-radius:12px;
   color:var(--text);font-size:15px;font-weight:700;padding:12px 8px;font-family:inherit}
 .choice.wide{flex:none;width:100%;text-align:left;font-weight:500;font-size:15px}
@@ -253,3 +254,44 @@ details[open] summary:after{content:"⌃"}
   padding:11px 18px;border-radius:999px;z-index:80;max-width:85vw;text-align:center}
 
 .onboarding{padding-top:20px}
+
+/* ---- install hint (moved out of the page so CSP can forbid inline script) ---- */
+#install-hint{position:fixed;left:10px;right:10px;bottom:calc(84px + var(--bottom));z-index:70;
+  background:var(--raised);border:1px solid var(--stroke);border-radius:16px;padding:14px}
+#install-hint p{font-size:13px;color:var(--muted);margin:6px 0 2px;line-height:1.4}
+
+/* ---- warm-up / cooldown checklists ---- */
+.step-row{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-bottom:1px solid var(--stroke)}
+.step-row:last-child{border-bottom:none}
+.step-row.done{opacity:.55}
+.step-row .grow strong{display:block;font-size:15px;margin-bottom:2px}
+.step-row .grow span{display:block}
+.step-check{flex:0 0 30px;width:30px;height:30px;border-radius:50%;border:1px solid var(--stroke);
+  background:var(--raised);color:var(--accent);font-size:14px;font-family:inherit;line-height:1}
+.step-row.done .step-check{background:var(--accent);color:#06130b;border-color:transparent}
+.mini-btn{flex:0 0 auto;align-self:center;background:var(--raised);border:1px solid var(--stroke);
+  border-radius:10px;color:var(--text);font-size:12px;font-weight:600;padding:8px 10px;font-family:inherit}
+.mini-btn:active{background:#2a2f36}
+.timer-inline{display:block;font-size:30px;font-weight:700;letter-spacing:-1px;
+  font-variant-numeric:tabular-nums;color:var(--accent)}
+
+/* ---- which machine ---- */
+.kit-card{background:rgba(83,187,249,.09);border-color:rgba(83,187,249,.22)}
+.kit-card strong{display:block;font-size:16px;margin:1px 0 2px}
+.kit-icon{font-size:20px;line-height:1.2}
+
+/* ---- lock screen ---- */
+.lock-screen{min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;
+  padding:calc(24px + var(--top)) 20px calc(24px + var(--bottom));background:var(--bg)}
+.lock-inner{width:100%;max-width:330px;text-align:center}
+.lock-inner h1{margin:4px 0 6px}
+.lock-mark{font-size:34px;margin-bottom:4px}
+.lock-note{margin-top:14px;line-height:1.45}
+.pin-dots{display:flex;gap:12px;justify-content:center;margin:20px 0 6px}
+.pin-dots span{width:13px;height:13px;border-radius:50%;background:rgba(255,255,255,.14)}
+.pin-dots span.on{background:var(--accent)}
+.keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 6px}
+.key{height:62px;border-radius:50%;border:1px solid var(--stroke);background:var(--raised);
+  color:var(--text);font-size:23px;font-weight:600;font-family:inherit}
+.key:active{background:var(--accent);color:#06130b}
+.lock-inner input[type=password]{text-align:center;font-size:18px;letter-spacing:2px;margin:18px 0 4px}

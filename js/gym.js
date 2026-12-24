@@ -1,8 +1,26 @@
 /* Interactive Gym Mode — one exercise at a time, set by set. */
 
+/* What survives when the clock is against you.
+   1 = the session is pointless without it, 2 = important, 3 = accessory. */
+const EXERCISE_PRIORITY = {
+  machine_chest_press: 1, lat_pulldown: 1, seated_cable_row: 1,
+  incline_db_press: 2, lateral_raise_db: 2, reverse_pec_deck: 2,
+  triceps_pushdown: 3, biceps_curl_db: 3,
+  goblet_squat: 2, leg_press: 1, rdl_db: 1, leg_curl: 2,
+  leg_extension: 3, calf_raise: 3, cable_crunch: 3,
+  hack_squat: 1, incline_machine_press: 1, chest_supported_row: 1,
+  shoulder_press_machine: 2, hip_thrust: 2, face_pull: 3, pallof_press: 3
+};
+
+function priorityOf(prescription) {
+  if (prescription.isTechniqueWork) return 1;      // cheap, and it is a skill
+  return EXERCISE_PRIORITY[prescription.exerciseID] || 2;
+}
+
 const Gym = {
   tickHandle: null,
   restNotified: false,
+  timerNotified: false,
 
   get state() { return Store.state.active; },
   set state(value) { Store.state.active = value; Store.save(); },
@@ -11,8 +29,20 @@ const Gym = {
 
   /* ---- building ---- */
 
-  build(template) {
-    const exercises = template.prescriptions.map(p => {
+  /* options: { budget: 30 | 45 | null } */
+  build(template, options) {
+    const opts = options || {};
+    const limit = opts.budget === 30 ? 1 : (opts.budget === 45 ? 2 : 3);
+    const missed = Store.missedFor(template.id);
+    const chosen = template.prescriptions.filter(p => {
+      if (priorityOf(p) <= limit) return true;
+      return missed.includes(p.exerciseID) && limit >= 2;   // owed from last time
+    });
+    const dropped = template.prescriptions
+      .filter(p => !chosen.includes(p))
+      .map(p => Store.exerciseName(p.exerciseID));
+
+    const exercises = chosen.map(p => {
       const def = Store.exercise(p.exerciseID);
       const rec = Progression.recommend(p);
       return {
@@ -20,7 +50,8 @@ const Gym = {
         prescription: p, recommendedWeight: rec.weight, recommendationReason: rec.reason,
         conservative: rec.conservative, workingWeight: rec.weight, manual: false,
         sets: Array.from({ length: p.sets }, () => ({ weight: rec.weight, reps: 0, rir: null, done: false })),
-        feeling: null, notes: '', completed: false, substitutedFrom: null
+        feeling: null, notes: '', completed: false, substitutedFrom: null,
+        priority: priorityOf(p), owed: missed.includes(p.exerciseID), deferred: false
       };
     });
 
@@ -28,9 +59,14 @@ const Gym = {
       sessionID: uid(), templateID: template.id, title: template.name, subtitle: template.subtitle,
       startedAt: null, finishedAt: null, exerciseIndex: 0, setIndex: 0,
       exercises, phase: 'overview', restEndsAt: null, restTotal: 0, restPaused: null,
-      cardio: null, rating: 2, note: '', cardioMinutes: template.cardio.minutes,
-      cardioGuidance: template.cardio.guidance, records: []
+      cardio: null, massage: null, rating: 2, note: '', cardioMinutes: template.cardio.minutes,
+      cardioGuidance: template.cardio.guidance, records: [],
+      budget: opts.budget || null, dropped,
+      warmupDone: [], warmupSkipped: false, wrapDone: [],
+      endedEarly: null, missedOnEnd: [],
+      timer: null
     };
+    if (missed.length) Store.clearMissed(template.id);
   },
 
   /* ---- derived ---- */
@@ -83,11 +119,104 @@ const Gym = {
   begin() {
     const s = this.state;
     if (!s.startedAt) s.startedAt = new Date().toISOString();
-    s.phase = 'exercise';
+    s.phase = Store.profile.showWarmup === false ? 'exercise' : 'warmup';
     this.state = s;
     Beeper.unlock();
     haptic(18);
     App.render();
+  },
+
+  /* ---- warm-up ---- */
+
+  warmup() {
+    return warmupFor(this.state.templateID, this.state.budget === 30);
+  },
+
+  warmupItems() {
+    const out = [];
+    this.warmup().parts.forEach((part, pi) => {
+      part.items.forEach((item, ii) => out.push(Object.assign({ key: pi + '-' + ii, part: part.title }, item)));
+    });
+    return out;
+  },
+
+  toggleWarmupItem(key) {
+    const s = this.state;
+    const index = s.warmupDone.indexOf(key);
+    if (index >= 0) s.warmupDone.splice(index, 1); else s.warmupDone.push(key);
+    this.state = s;
+    haptic(8);
+    App.render();
+  },
+
+  finishWarmup(skipped) {
+    const s = this.state;
+    s.warmupSkipped = !!skipped;
+    s.phase = 'exercise';
+    this.clearTimer();
+    this.state = s;
+    haptic(18);
+    App.render();
+  },
+
+  /* ---- generic countdown, used by warm-up, cooldown and the massage chair ---- */
+
+  startTimer(key, seconds, label) {
+    const s = this.state;
+    s.timer = { key, label: label || '', total: seconds,
+                endsAt: new Date(Date.now() + seconds * 1000).toISOString(), pausedRemaining: null };
+    this.state = s;
+    this.timerNotified = false;
+    Beeper.unlock();
+    App.render();
+  },
+
+  timerRemaining() {
+    const t = this.state && this.state.timer;
+    if (!t) return 0;
+    if (t.pausedRemaining !== null && t.pausedRemaining !== undefined) return t.pausedRemaining;
+    return Math.max(0, Math.ceil((new Date(t.endsAt) - Date.now()) / 1000));
+  },
+
+  timerPaused() {
+    const t = this.state && this.state.timer;
+    return !!(t && t.pausedRemaining !== null && t.pausedRemaining !== undefined);
+  },
+
+  toggleTimer() {
+    const s = this.state;
+    if (!s.timer) return;
+    if (this.timerPaused()) {
+      s.timer.endsAt = new Date(Date.now() + s.timer.pausedRemaining * 1000).toISOString();
+      s.timer.pausedRemaining = null;
+    } else {
+      s.timer.pausedRemaining = this.timerRemaining();
+      s.timer.endsAt = null;
+    }
+    this.state = s;
+    App.render();
+  },
+
+  clearTimer() {
+    const s = this.state;
+    if (!s) return;
+    s.timer = null;
+    this.state = s;
+  },
+
+  stopTimer() {
+    this.clearTimer();
+    App.render();
+  },
+
+  checkTimerFinished() {
+    const t = this.state && this.state.timer;
+    if (!t || this.timerPaused() || !t.endsAt) return;
+    if (new Date(t.endsAt) - Date.now() <= 0 && !this.timerNotified) {
+      this.timerNotified = true;
+      Beeper.beep(2);
+      haptic([40, 80, 40]);
+    }
   },
 
   adjustWeight(delta) {
@@ -150,6 +279,23 @@ const Gym = {
     s.setIndex = 0;
     s.phase = 'exercise';
     this.state = s;
+    App.render();
+  },
+
+  /* Machine occupied? Move on and come back to it, rather than waiting. */
+  doLater() {
+    const s = this.state;
+    const index = s.exerciseIndex;
+    if (s.exercises.length < 2) return;
+    const [exercise] = s.exercises.splice(index, 1);
+    exercise.deferred = true;
+    s.exercises.push(exercise);
+    if (s.exerciseIndex >= s.exercises.length) s.exerciseIndex = 0;
+    s.setIndex = s.exercises[s.exerciseIndex].sets.filter(x => x.done).length;
+    if (s.setIndex >= s.exercises[s.exerciseIndex].prescription.sets) s.setIndex = 0;
+    s.phase = 'exercise';
+    this.state = s;
+    haptic(12);
     App.render();
   },
 
@@ -290,12 +436,62 @@ const Gym = {
       this.state = s;
       this.startRest(90);
     } else {
-      s.phase = 'finished';
-      s.finishedAt = new Date().toISOString();
-      s.records = this.computeRecords();
+      s.phase = 'wrapup';
       this.state = s;
+      this.clearTimer();
     }
     haptic([10, 40, 10]);
+    App.render();
+  },
+
+  /* ---- wrap-up: cardio, cooldown, massage chair ---- */
+
+  cooldownItems() {
+    return cooldownFor(this.state.templateID).map((item, i) => Object.assign({ key: 'cd-' + i }, item));
+  },
+
+  toggleWrapItem(key) {
+    const s = this.state;
+    const index = s.wrapDone.indexOf(key);
+    if (index >= 0) s.wrapDone.splice(index, 1); else s.wrapDone.push(key);
+    this.state = s;
+    haptic(8);
+    App.render();
+  },
+
+  setMassage(programID, minutes) {
+    const s = this.state;
+    s.massage = programID ? { program: programID, minutes: minutes || 10 } : null;
+    this.state = s;
+    App.render();
+  },
+
+  toSummary() {
+    const s = this.state;
+    s.phase = 'finished';
+    s.finishedAt = new Date().toISOString();
+    s.records = this.computeRecords();
+    this.clearTimer();
+    this.state = s;
+    App.render();
+  },
+
+  /* ---- ending early ---- */
+
+  remainingExerciseIDs() {
+    const s = this.state;
+    return s.exercises
+      .filter(e => !e.completed && e.sets.filter(x => x.done).length === 0)
+      .map(e => e.exerciseID);
+  },
+
+  endEarly(reason) {
+    const s = this.state;
+    s.endedEarly = reason;
+    s.missedOnEnd = this.remainingExerciseIDs();
+    s.phase = 'wrapup';
+    this.clearTimer();
+    this.state = s;
     App.render();
   },
 
@@ -346,13 +542,26 @@ const Gym = {
       ? Math.round(((s.finishedAt ? new Date(s.finishedAt) : new Date()) - new Date(s.startedAt)) / 60000)
       : null;
     return { id: s.sessionID, date: s.startedAt || new Date().toISOString(), templateID: s.templateID,
-             title: s.title, exercises, cardio: s.cardio, durationMinutes: duration,
-             difficulty: s.rating, note: s.note, historical: false };
+             title: s.title, exercises, cardio: s.cardio, massage: s.massage,
+             durationMinutes: duration, difficulty: s.rating, note: s.note, historical: false,
+             endedEarly: s.endedEarly, budget: s.budget,
+             warmupDone: s.warmupDone.length, warmupSkipped: s.warmupSkipped,
+             cooldownDone: s.wrapDone.filter(k => k.indexOf('cd-') === 0).length };
   },
 
   finish() {
+    const s = this.state;
     const session = this.buildSessionRecord();
     if (session) Store.addSession(session);
+
+    // What was left undone is owed at the next session of this type.
+    const missed = (s.missedOnEnd && s.missedOnEnd.length) ? s.missedOnEnd : this.remainingExerciseIDs();
+    if (missed.length) {
+      Store.recordCutShort(s.templateID, s.endedEarly || 'unfinished', missed);
+    } else {
+      Store.clearMissed(s.templateID);
+    }
+
     Store.state.active = null;
     Store.save();
     haptic([10, 40, 10]);
@@ -379,9 +588,10 @@ const Gym = {
     if (this.tickHandle) return;
     this.tickHandle = setInterval(() => {
       const s = this.state;
-      if (!s || s.phase === 'overview' || s.phase === 'finished') return;
+      if (!s || s.phase === 'overview') return;
       if (App.view.name !== 'gym') return;
       this.checkRestFinished();
+      this.checkTimerFinished();
       App.refreshGymTimers();
     }, 1000);
   }
@@ -397,6 +607,8 @@ const GymScreens = {
     }
     switch (s.phase) {
       case 'overview': return this.overview();
+      case 'warmup': return this.header() + this.warmupScreen();
+      case 'wrapup': return this.header() + this.wrapupScreen();
       case 'exercise': return this.header() + this.exercise();
       case 'setEntry': return this.header() + this.setEntry();
       case 'resting': return this.header() + this.rest();
@@ -438,6 +650,10 @@ const GymScreens = {
           <div class="tile"><strong class="blue">${Gym.plannedSets()}</strong><span>Sets</span></div>
         </div>
 
+        ${this.budgetBlock(template)}
+
+        ${this.owedBlock()}
+
         ${template ? `<div class="card"><h3>Today's focus</h3><p class="muted">${esc(template.focus)}</p></div>` : ''}
 
         <div class="card accent-card"><p><strong>${esc(Coach.motivationalIntro())}</strong></p></div>
@@ -475,6 +691,209 @@ const GymScreens = {
       </div>`;
   },
 
+  budgetBlock(template) {
+    if (!template) return '';
+    const s = Gym.state;
+    const options = [
+      { value: null, label: 'Full session', note: 'everything' },
+      { value: 45, label: '45 min', note: 'main lifts + key accessories' },
+      { value: 30, label: '30 min', note: 'main lifts only' }
+    ];
+    return `
+      <div class="card">
+        <h3>How long have you got?</h3>
+        <p class="muted small">Pick before you start and the session is cut from the bottom up, so the
+          exercises that actually matter still get done.</p>
+        <div class="choice-row">
+          ${options.map(o => `<button class="choice${s.budget === o.value ? ' on' : ''}"
+            data-action="gym-budget" data-value="${o.value === null ? '' : o.value}">${o.label}</button>`).join('')}
+        </div>
+        <p class="muted tiny">${esc(options.find(o => o.value === s.budget).note)}</p>
+        ${s.dropped && s.dropped.length
+          ? `<p class="warn small">Left out today: ${esc(s.dropped.join(', '))}.</p>` : ''}
+      </div>`;
+  },
+
+  owedBlock() {
+    const s = Gym.state;
+    const owed = s.exercises.filter(e => e.owed);
+    if (!owed.length) return '';
+    const cut = Store.cutShortFor(s.templateID);
+    const why = cut && cut.reason === 'gymClosing' ? 'the gym closed early'
+      : (cut && cut.reason === 'outOfTime' ? 'you ran out of time' : 'last session was cut short');
+    return `
+      <div class="card warn-card">
+        <h3>Owed from last time</h3>
+        <p>${esc(owed.map(e => e.displayName).join(', '))} — missed because ${esc(why)}.
+          They are in today's session and will not be dropped if you pick a shorter version.</p>
+      </div>`;
+  },
+
+  warmupScreen() {
+    const s = Gym.state;
+    const warmup = Gym.warmup();
+    const items = Gym.warmupItems();
+    const doneCount = items.filter(i => s.warmupDone.includes(i.key)).length;
+    const timer = s.timer;
+
+    return `
+      <div class="pad">
+        <p class="eyebrow accent">WARM-UP · ABOUT ${warmup.minutes} MINUTES</p>
+        <h1>Before you lift</h1>
+        <p class="muted">${warmup.short
+          ? 'Short version, because you are tight on time. Never skip it completely — cold muscles are how people get hurt.'
+          : 'Three parts: raise your temperature, open the joints you are about to load, then rehearse the first lift. This is the part most people skip and then wonder why a shoulder hurts.'}</p>
+
+        <div class="bar"><span style="width:${items.length ? doneCount / items.length * 100 : 0}%"></span></div>
+        <p class="muted tiny">${doneCount} of ${items.length} done</p>
+
+        ${timer ? this.timerCard() : ''}
+
+        ${warmup.parts.map((part, pi) => `
+          <div class="card">
+            <h3>${esc(part.title)}</h3>
+            <p class="muted small">${esc(part.note)}</p>
+            ${part.items.map((item, ii) => {
+              const key = pi + '-' + ii;
+              const done = s.warmupDone.includes(key);
+              return `
+                <div class="step-row${done ? ' done' : ''}">
+                  <button class="step-check" data-action="warmup-toggle" data-value="${key}">${done ? '✓' : '○'}</button>
+                  <div class="grow">
+                    <strong>${esc(item.name)}</strong>
+                    <span class="muted tiny">${item.reps ? esc(item.reps) + ' · ' : ''}${item.seconds ? Math.round(item.seconds / 60 * 10) / 10 + ' min' : ''}${item.where ? ' · ' + esc(item.where) : ''}</span>
+                    <span class="muted small">${esc(item.detail)}</span>
+                  </div>
+                  ${item.seconds ? `<button class="mini-btn" data-action="start-timer" data-value="${item.seconds}"
+                     data-label="${esc(item.name)}">▶ ${timerLabel(item.seconds)}</button>` : ''}
+                </div>`;
+            }).join('')}
+          </div>`).join('')}
+
+        <button class="btn primary" data-action="warmup-done">WARM-UP DONE — START LIFTING</button>
+        <button class="link muted center" data-action="warmup-skip">Skip the warm-up today</button>
+      </div>`;
+  },
+
+  kitCard(e) {
+    const kit = kitFor(e.exerciseID);
+    if (!kit) return '';
+    return `
+      <div class="card kit-card">
+        <div class="row gap top">
+          <span class="kit-icon">${kit.machine ? '🏋' : '🤸'}</span>
+          <div class="grow">
+            <span class="muted tiny">${kit.machine ? 'MACHINE' : 'NO MACHINE'}</span>
+            <strong>${esc(kit.machine || kit.kit)}</strong>
+            <span class="muted small">${kit.machine ? esc(kit.kit) + ' · ' : ''}${esc(kit.zone)}</span>
+            ${kit.varies ? `<span class="warn tiny">${esc(kit.varies)}</span>` : ''}
+          </div>
+        </div>
+      </div>`;
+  },
+
+  timerCard() {
+    const left = Gym.timerRemaining();
+    const t = Gym.state.timer;
+    const done = left <= 0;
+    return `
+      <div class="card ${done ? 'accent-card' : ''}">
+        <div class="row space">
+          <div class="grow">
+            <span class="muted tiny">${esc(t.label || 'Timer')}</span>
+            <strong class="timer-inline" id="step-timer">${fmtDuration(left)}</strong>
+            <span class="muted tiny" id="step-timer-state">${done ? 'done' : (Gym.timerPaused() ? 'paused' : 'running')}</span>
+          </div>
+          <button class="mini-btn" data-action="timer-toggle">${Gym.timerPaused() ? '▶' : '❚❚'}</button>
+          <button class="mini-btn" data-action="timer-stop">✕</button>
+        </div>
+      </div>`;
+  },
+
+  wrapupScreen() {
+    const s = Gym.state;
+    const cooldown = Gym.cooldownItems();
+    const early = s.endedEarly;
+    const leftOver = s.missedOnEnd || [];
+
+    return `
+      <div class="pad">
+        <p class="eyebrow accent">FINISHING UP</p>
+        <h1>${early ? 'Session cut short' : 'Lifting done'}</h1>
+
+        ${early ? `
+          <div class="card warn-card">
+            <p>${early === 'gymClosing'
+              ? 'Gym closing. Not a failure — it happens. What you did is logged, and the exercises you missed are first in the queue next time.'
+              : (early === 'injury'
+                ? 'Stopped because something hurt. That is the right call. If it is still sore in a few days, get it looked at before you train that movement again.'
+                : 'Ended early. What you did is logged and the rest carries over to next time.')}</p>
+            ${leftOver.length ? `<p class="small"><strong>Carried over:</strong> ${esc(leftOver.map(id => Store.exerciseName(id)).join(', '))}</p>` : ''}
+          </div>` : ''}
+
+        ${s.timer ? this.timerCard() : ''}
+
+        <div class="card">
+          <h3>Cardio</h3>
+          <p class="muted small">${esc(s.cardioGuidance)}</p>
+          <label class="row space"><span><strong>I did cardio</strong></span>
+            <input type="checkbox" id="wrap-cardio-on" ${s.cardio ? 'checked' : ''}></label>
+          <div id="wrap-cardio-fields" class="${s.cardio ? '' : 'hidden'}">
+            <select id="wrap-cardio-type">
+              ${['Incline treadmill walk', 'Treadmill run', 'Cycling', 'Elliptical', 'Other']
+                .map(m => `<option${s.cardio && s.cardio.modality === m ? ' selected' : ''}>${m}</option>`).join('')}
+            </select>
+            <div class="field-row">
+              <label>Minutes<input type="number" inputmode="numeric" id="wrap-cardio-minutes" value="${s.cardioMinutes}"></label>
+              <label>km<input type="number" inputmode="decimal" id="wrap-cardio-km"></label>
+            </div>
+            <div class="field-row">
+              <label>km/h<input type="number" inputmode="decimal" id="wrap-cardio-speed"></label>
+              <label>Incline %<input type="number" inputmode="decimal" id="wrap-cardio-incline"></label>
+              <label>Avg HR<input type="number" inputmode="numeric" id="wrap-cardio-hr"></label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Cooldown</h3>
+          <p class="muted small">${early === 'gymClosing'
+            ? 'No time here? Do these at home — they work just as well on the living room floor.'
+            : 'Five minutes. The hip flexor stretch is the one that matters most for you.'}</p>
+          ${cooldown.map(item => {
+            const done = s.wrapDone.includes(item.key);
+            return `
+              <div class="step-row${done ? ' done' : ''}">
+                <button class="step-check" data-action="wrap-toggle" data-value="${item.key}">${done ? '✓' : '○'}</button>
+                <div class="grow">
+                  <strong>${esc(item.name)}</strong>
+                  <span class="muted small">${esc(item.detail)}</span>
+                </div>
+                <button class="mini-btn" data-action="start-timer" data-value="${item.seconds}"
+                  data-label="${esc(item.name)}">▶ ${timerLabel(item.seconds)}</button>
+              </div>`;
+          }).join('')}
+        </div>
+
+        <div class="card">
+          <h3>Massage chair</h3>
+          <p class="muted small">Relax &amp; Recover zone. Ten minutes a programme.</p>
+          <div class="choice-row scroll">
+            <button class="choice${!s.massage ? ' on' : ''}" data-action="massage-pick" data-value="">Skip</button>
+            ${MASSAGE_PROGRAMS.map(m => `<button class="choice${s.massage && s.massage.program === m.id ? ' on' : ''}"
+              data-action="massage-pick" data-value="${m.id}">${esc(m.name)}</button>`).join('')}
+          </div>
+          ${s.massage ? `
+            <p class="muted small">${esc((MASSAGE_PROGRAMS.find(m => m.id === s.massage.program) || {}).detail || '')}</p>
+            <button class="btn ghost" data-action="start-timer" data-value="600" data-label="Massage chair">Start the 10-minute timer</button>
+          ` : ''}
+          <details><summary>Is it worth it?</summary><p class="muted small">${nl2br(MASSAGE_NOTE)}</p></details>
+        </div>
+
+        <button class="btn primary" data-action="wrap-done">SHOW MY SUMMARY</button>
+      </div>`;
+  },
+
   exercise() {
     const s = Gym.state;
     const e = Gym.current();
@@ -486,6 +905,10 @@ const GymScreens = {
       <div class="pad">
         <h1>${esc(e.displayName)}</h1>
         <p class="accent strong">Set ${s.setIndex + 1} of ${e.prescription.sets}</p>
+        ${e.owed ? '<span class="pill pill-warn">Owed from last session</span>' : ''}
+        ${e.deferred ? '<span class="pill pill-blue">Came back to this one</span>' : ''}
+
+        ${this.kitCard(e)}
 
         ${figureHTML(def)}
 
@@ -541,10 +964,17 @@ const GymScreens = {
             </div>`).join('')}
         </div>
 
-        <div class="row gap">
-          <button class="btn ghost" data-action="open-exercise" data-id="${esc(e.exerciseID)}">Full instructions</button>
-          <button class="btn ghost" data-action="gym-swap">Swap</button>
+        <div class="card">
+          <h3>Machine taken?</h3>
+          <p class="muted small">Do not stand and wait. Either swap it for something that trains the same
+            thing, or move on and come back — the order inside a session matters far less than finishing it.</p>
+          <div class="row gap">
+            <button class="btn ghost" data-action="gym-swap">Swap exercise</button>
+            <button class="btn ghost" data-action="gym-later">Do this later</button>
+          </div>
         </div>
+
+        <button class="btn ghost" data-action="open-exercise" data-id="${esc(e.exerciseID)}">Full instructions</button>
 
         <button class="btn primary" data-action="gym-start-set">START SET ${s.setIndex + 1}</button>
         <button class="link muted center" data-action="gym-skip-set">Skip this set</button>
@@ -764,24 +1194,16 @@ const GymScreens = {
         </div>
 
         <div class="card">
-          <label class="row space"><span><strong>Cardio</strong><br><span class="muted tiny">Log it so it counts towards your week</span></span>
-            <input type="checkbox" id="cardio-done" ${s.cardio ? 'checked' : ''}></label>
-          <div id="cardio-fields" class="${s.cardio ? '' : 'hidden'}">
-            <select id="cardio-type">
-              ${['Incline treadmill walk', 'Treadmill run', 'Cycling', 'Elliptical', 'Other']
-                .map(m => `<option${s.cardio && s.cardio.modality === m ? ' selected' : ''}>${m}</option>`).join('')}
-            </select>
-            <div class="field-row">
-              <label>Minutes<input type="number" inputmode="numeric" id="cardio-minutes" value="${s.cardioMinutes}"></label>
-              <label>km<input type="number" inputmode="decimal" id="cardio-km"></label>
-            </div>
-            <div class="field-row">
-              <label>km/h<input type="number" inputmode="decimal" id="cardio-speed"></label>
-              <label>Incline %<input type="number" inputmode="decimal" id="cardio-incline"></label>
-              <label>Avg HR<input type="number" inputmode="numeric" id="cardio-hr"></label>
-            </div>
-            <p class="muted tiny">${esc(s.cardioGuidance)}</p>
-          </div>
+          <h3>Session</h3>
+          <div class="row space"><span class="muted">Warm-up</span>
+            <span>${s.warmupSkipped ? '<span class="warn">skipped</span>' : s.warmupDone.length + ' items done'}</span></div>
+          <div class="row space"><span class="muted">Cardio</span>
+            <span>${s.cardio ? esc(s.cardio.modality) + ' · ' + s.cardio.minutes + ' min' : '—'}</span></div>
+          <div class="row space"><span class="muted">Cooldown</span>
+            <span>${s.wrapDone.filter(k => k.indexOf('cd-') === 0).length} stretches</span></div>
+          <div class="row space"><span class="muted">Massage chair</span>
+            <span>${s.massage ? esc((MASSAGE_PROGRAMS.find(m => m.id === s.massage.program) || {}).name || 'Yes') + ' · 10 min' : '—'}</span></div>
+          ${s.budget ? `<div class="row space"><span class="muted">Planned length</span><span>${s.budget} min version</span></div>` : ''}
         </div>
 
         <div class="card">
@@ -797,8 +1219,9 @@ const GymScreens = {
           <textarea id="session-note" rows="2" placeholder="Anything about today"></textarea>
         </div>
 
-        <button class="btn primary" data-action="finish-workout">FINISH WORKOUT</button>
-        <p class="muted tiny center">Everything is saved to your history automatically.</p>
+        <button class="btn primary" data-action="finish-workout">END SESSION — I'VE LEFT THE GYM</button>
+        <p class="muted tiny center">Saves everything and closes the session. Total gym time is counted
+          from when you pressed BEGIN to now.</p>
       </div>`;
   },
 

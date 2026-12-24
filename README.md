@@ -39,34 +39,83 @@ Same as you did for `sproochentest`.
 
 ## What is in it
 
-**Gym Mode** — the interactive trainer:
-START MY WORKOUT → overview with estimated duration, exercise count and recommended starting
-weights → BEGIN WORKOUT (the clock starts here, not before) → one exercise at a time with an
-animated figure that highlights the working muscle, a front/back body map, grip, joint angles,
-foot placement, machine set-up, common mistakes and breathing → weight stepper that tells you
-whether your change is sensible → START SET → log weight, reps and reps-in-reserve → rest timer
-with pause, +15 s, skip, sound and vibration → verdict against last time and "how did it feel"
-→ COMPLETE EXERCISE → next → completion summary with records and a comparison.
+**Gym Mode** — the interactive trainer, in the order a session actually happens:
 
-Leave mid-session and nothing is lost: the Home screen offers RESUME WORKOUT at the exact set
-you stopped on.
+1. **Overview** — estimated duration, exercises, sets, recommended starting weights. Pick
+   **Full / 45 min / 30 min** before you begin and the session is trimmed from the bottom up,
+   so the main lifts survive and only accessories are dropped. It tells you what it left out.
+2. **BEGIN** starts the clock and opens the **warm-up**: raise (5 min easy cardio), mobilise
+   (drills specific to the day), rehearse (two light sets of the first lift). Every item has
+   its own timer. About 9–10 minutes.
+3. **One exercise at a time** — which Basic-Fit machine to use and which zone it is in, or
+   plainly "no machine" and what to pick up instead; an animated figure with the working
+   muscle highlighted; grip, joint angles, foot placement, machine set-up, mistakes, breathing.
+4. **Machine taken?** Swap it for something that trains the same thing, or **Do this later** —
+   the exercise moves to the end of the queue and you carry on.
+5. **Set by set** — weight stepper that says whether your change is sensible, reps, reps in
+   reserve, then an automatic rest timer with pause, +15 s and skip.
+6. **Wrap-up** — cardio, timed cooldown stretches, and the **massage chair** (Relax & Recover
+   zone, 10-minute programmes, with a 10-minute timer).
+7. **END SESSION — I'VE LEFT THE GYM** — saves everything. Total gym time is counted from BEGIN
+   to that press.
 
-**Home** · today's session, weekly completion, weight, steps, water, protein, coaching notes.
-**Workout** · schedule (editable, Friday/Sunday interchangeable), the three sessions, the full
-exercise library, history including your imported records.
+**Cut short?** Pause → *Finish early*, pick a reason (gym closing, out of time, tired, injury).
+Everything done is kept, the untouched exercises are recorded as owed, and they come back at the
+start of your next session of that type — where a shorter session will not drop them.
+
+**Home** · today's session, weekly completion, weight, steps, water, protein, coaching notes,
+anything owed from a cut-short session.
+**Workout** · schedule (editable, Friday/Sunday interchangeable), the three sessions with machine
+names, the exercise library, history.
 **Progress** · weight chart with a 7-day trend, measurements, strength per exercise, personal
 records, progress photos with before/after, monthly totals.
-**Activity** · steps, cardio log, six mobility routines.
+**Activity** · steps, cardio log, massage-chair log, six mobility routines.
 **Nutrition** · protein, water, meals, cheap protein staples, meal ideas.
-**Profile** (the ☰ icon on Home) · details, goals, recovery and readiness, backup, erase.
+**Profile** (the ☰ icon on Home) · details, goals, recovery and readiness, **security**, backup, erase.
+
+---
+
+## Security
+
+The code is public. Your data is not — it never leaves the phone.
+
+**Turn on the app lock** (Profile → Security) and everything stored is encrypted with a key
+derived from your PIN:
+
+- AES-GCM 256, key stretched from the PIN with PBKDF2-SHA256, 310,000 iterations, random salt,
+  fresh IV on every save
+- Covers the training history, bodyweight, measurements, notes **and the progress photos** in
+  IndexedDB
+- Auto-locks after a set time in the background (never / 1 / 5 / 15 / 60 min), plus Lock now
+- Five wrong tries triggers a 30-second pause
+
+What it does **not** do, stated plainly:
+
+- It cannot protect you while the app is open and unlocked.
+- A 6-digit PIN stops a person who picks up your phone. It will not stop someone who copies the
+  encrypted blob off the phone and grinds at it offline — use a passphrase if that worries you.
+- **There is no recovery.** Forget the PIN and the data is gone. Export a backup first.
+- Exported backups are plain text. Keep them somewhere you trust.
+
+Other hardening in the app:
+
+- A strict Content-Security-Policy: scripts only from the app's own files, no inline script,
+  no external connections of any kind
+- Every piece of text you type is escaped before it reaches the page, so a pasted backup or an
+  odd exercise note cannot inject markup or script
+- Imported backups are shape-checked and unknown fields are discarded
+- `referrer: no-referrer`, no analytics, no trackers, no third-party code, no fonts or scripts
+  from a CDN
 
 ---
 
 ## Honest limitations, compared with the native app
 
 - **No notifications.** iOS does not let a Home Screen web app schedule local reminders, so
-  there are no workout or stand-up reminders. The rest timer beeps and vibrates while the app
-  is open.
+  there are no workout or stand-up reminders. The rest and step timers beep and vibrate while
+  the app is open.
+- **Massage chairs** are included with Premium and Ultimate memberships; on Comfort they are a
+  small paid add-on. The app never assumes you have access — skip the step if you do not.
 - **No Apple Health.** Steps are entered by hand in Activity.
 - **No background step counting.**
 - **Rest timer:** keeps correct time if you leave the app, because it works from a wall-clock
@@ -97,12 +146,16 @@ sw.js                   offline cache
 css/app.css             dark theme
 js/data.js              35 exercises, technique detail, programme, mobility, foods (generated
                         from the iOS project — identical content)
+js/basicfit.js          which machine and which zone per exercise, warm-ups, cooldowns,
+                        massage-chair programmes
+js/lock.js              PIN lock, AES-GCM encryption, auto-lock
 js/util.js              formatting, readiness, audio, IndexedDB photos
 js/store.js             persistence, progression engine, coaching engine
 js/art.js               animated SVG figures, muscle maps, charts
 js/gym.js               Gym Mode state machine and screens
 js/ui.js                router, events, modals
 js/screens.js           all other screens
+js/boot.js              start-up (kept separate so no inline script is needed)
 test.js                 headless test suite (needs Node and `npm install jsdom`)
 ```
 

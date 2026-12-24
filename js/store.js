@@ -7,13 +7,22 @@ const Store = {
 
   /* ---- lifecycle ---- */
 
-  load() {
-    let raw = null;
-    try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { raw = null; }
-    if (raw) {
-      try { this.state = JSON.parse(raw); } catch (e) { this.state = null; }
+  /* `decrypted` is passed in when the vault handed us the state already. */
+  load(decrypted) {
+    if (decrypted) {
+      this.state = decrypted;
+    } else {
+      let raw = null;
+      try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { raw = null; }
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          this.state = (parsed && parsed.zeegymEncrypted) ? null : parsed;
+        } catch (e) { this.state = null; }
+      }
     }
     if (!this.state) this.state = this.blank();
+    this.migrate();
     if (!this.state.seeded) {
       this.state.sessions = seedSessions();
       this.state.seeded = true;
@@ -28,39 +37,71 @@ const Store = {
       profile: {
         name: 'Zaheer', age: 25, heightCm: 180, currentWeightKg: 77, startWeightKg: 77,
         targetWeightKg: null, experience: 'returning', injuries: '', medicalNotes: '',
-        gymName: 'Basic-Fit', dislikedExercises: [],
+        gymName: 'Basic-Fit', dislikedExercises: [], massageDefault: 'wellness', showWarmup: true,
         preferredCardio: ['Incline treadmill walk', 'Treadmill run'],
         dailyActivityNote: 'Mostly sitting', stepGoal: 8000, waterGoalML: 3000,
         proteinGoalG: 140, calorieTargetEnabled: false, calorieTarget: 2300,
         barWeightKg: null, onboardingComplete: false, schedule: DEFAULT_SCHEDULE
       },
       sessions: [], measurements: [], nutrition: {}, activity: {}, recovery: [],
-      dismissed: [], feedback: {}, painFlags: [], active: null, seeded: false
+      dismissed: [], feedback: {}, painFlags: [], active: null, seeded: false,
+      missed: {}, cutShort: {}
     };
   },
 
   save() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-      return true;
-    } catch (e) {
-      console.warn('Save failed', e);
-      return false;
-    }
+    return Vault.save(this.state);
+  },
+
+  /* Fills in anything added after this phone first saved its data. */
+  migrate() {
+    const s = this.state;
+    if (!s.missed) s.missed = {};              // templateID -> [exerciseID]
+    if (!s.cutShort) s.cutShort = {};          // templateID -> { date, reason, left }
+    if (s.profile && s.profile.massageDefault === undefined) s.profile.massageDefault = 'wellness';
+    if (s.profile && s.profile.showWarmup === undefined) s.profile.showWarmup = true;
   },
 
   export() {
     return JSON.stringify(this.state, null, 2);
   },
 
+  /* A backup file is just text, and it may not be one of ours. Check the shape
+     before trusting it, and keep only the fields we know. Everything is escaped
+     at render time as well, so odd strings cannot become markup. */
   import(text) {
-    try {
-      const parsed = JSON.parse(text);
-      if (!parsed || !parsed.profile) return false;
-      this.state = parsed;
-      this.save();
-      return true;
-    } catch (e) { return false; }
+    let parsed;
+    try { parsed = JSON.parse(text); } catch (e) { return false; }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (!parsed.profile || typeof parsed.profile !== 'object') return false;
+    if (parsed.zeegymEncrypted) return false;
+
+    const blank = this.blank();
+    const clean = { version: 1 };
+    const arrays = ['sessions', 'measurements', 'recovery', 'dismissed', 'painFlags'];
+    const objects = ['nutrition', 'activity', 'feedback', 'missed', 'cutShort'];
+
+    clean.profile = Object.assign({}, blank.profile);
+    Object.keys(blank.profile).forEach(key => {
+      const value = parsed.profile[key];
+      if (value === undefined || value === null) return;
+      if (typeof value === typeof blank.profile[key] || blank.profile[key] === null) {
+        clean.profile[key] = value;
+      }
+    });
+
+    arrays.forEach(key => { clean[key] = Array.isArray(parsed[key]) ? parsed[key] : []; });
+    objects.forEach(key => {
+      clean[key] = (parsed[key] && typeof parsed[key] === 'object' && !Array.isArray(parsed[key]))
+        ? parsed[key] : {};
+    });
+    clean.active = (parsed.active && typeof parsed.active === 'object') ? parsed.active : null;
+    clean.seeded = true;
+
+    this.state = clean;
+    this.migrate();
+    this.save();
+    return true;
   },
 
   reset() {
@@ -444,6 +485,37 @@ const Store = {
     this.save();
   },
 
+  /* ---- cut-short sessions ---- */
+
+  recordCutShort(templateID, reason, missedIDs) {
+    this.state.cutShort[templateID] = { date: new Date().toISOString(), reason, left: missedIDs.length };
+    this.state.missed[templateID] = missedIDs;
+    this.save();
+  },
+
+  missedFor(templateID) { return this.state.missed[templateID] || []; },
+
+  clearMissed(templateID) {
+    delete this.state.missed[templateID];
+    delete this.state.cutShort[templateID];
+    this.save();
+  },
+
+  cutShortFor(templateID) { return this.state.cutShort[templateID] || null; },
+
+  /* ---- massage chair ---- */
+
+  massageSessions() {
+    return this.sessions().filter(s => s.massage).map(s => ({ ...s.massage, date: s.date }));
+  },
+
+  massageMinutesThisWeek() {
+    const start = this.weekStart();
+    return this.massageSessions()
+      .filter(m => new Date(m.date) >= start)
+      .reduce((sum, m) => sum + (m.minutes || 0), 0);
+  },
+
   recommendedProtein() { return Math.round(this.profile.currentWeightKg * 1.8 / 5) * 5; },
   recommendedWater() { return Math.round(this.profile.currentWeightKg * 35 / 100) * 100; },
   bmi() {
@@ -654,6 +726,20 @@ const Coach = {
       out.push({ id: 'week_complete', tone: 'positive', icon: '✓', title: 'Week complete',
                  message: 'All three sessions done. That consistency is what actually drives the results you are after — not any single workout.' });
     }
+
+    DATA.templates.forEach(t => {
+      const cut = Store.cutShortFor(t.id);
+      const missed = Store.missedFor(t.id);
+      if (!cut || !missed.length) return;
+      const why = cut.reason === 'gymClosing' ? 'the gym closed early'
+        : (cut.reason === 'outOfTime' ? 'you ran out of time'
+        : (cut.reason === 'injury' ? 'something hurt' : 'you stopped early'));
+      out.push({ id: 'owed_' + t.id, tone: 'info', icon: '↩',
+                 title: t.name + ': ' + missed.length + ' exercise' + (missed.length === 1 ? '' : 's') + ' owed',
+                 message: 'Last time ' + why + '. ' + missed.map(id => Store.exerciseName(id)).join(', ') +
+                   ' will be waiting at the start of your next ' + t.name.toLowerCase() +
+                   ' session, and a shorter session will not drop them. One cut-short session changes nothing over a month.' });
+    });
 
     const gap = Store.daysSinceLastWorkout();
     if (gap !== null && gap >= 10) {

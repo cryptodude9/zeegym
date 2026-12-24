@@ -6,19 +6,102 @@ const App = {
   pendingFeeling: null,
   entry: { weight: 0, reps: 0, rir: 2 },
 
+  locked: false,
+  pinEntry: '',
+  pinMode: 'digits',
+  pinError: '',
+
   init() {
-    Store.load();
-    if (Gym.canResume()) Gym.startTicking();
     document.body.addEventListener('click', this.onClick.bind(this));
     document.body.addEventListener('input', this.onInput.bind(this));
     document.body.addEventListener('change', this.onChange.bind(this));
-    window.addEventListener('pageshow', () => this.render());
+    document.body.addEventListener('submit', event => event.preventDefault());
+    window.addEventListener('pageshow', () => { if (!this.locked) this.render(); });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this.render();
+      if (!document.hidden && !this.locked) this.render();
     });
+    AutoLock.watch();
+
+    if (Vault.state() === 'encrypted') {
+      this.showLockScreen();
+      return;
+    }
+    this.start();
+  },
+
+  start() {
+    Store.load(this.pendingState || null);
+    this.pendingState = null;
+    this.locked = false;
     if (!Store.profile.onboardingComplete) this.view = { name: 'onboarding', params: {} };
     Gym.startTicking();
     this.render();
+  },
+
+  showLockScreen() {
+    this.locked = true;
+    this.pinEntry = '';
+    this.pinError = '';
+    this.renderLock();
+  },
+
+  renderLock() {
+    const cooldown = Vault.cooldownRemaining();
+    const dots = this.pinMode === 'digits'
+      ? `<div class="pin-dots">${Array.from({ length: Math.max(6, this.pinEntry.length) },
+          (_, i) => `<span class="${i < this.pinEntry.length ? 'on' : ''}"></span>`).join('')}</div>`
+      : `<input type="password" id="pass-input" inputmode="text" autocomplete="off"
+           placeholder="Passphrase" value="${esc(this.pinEntry)}">`;
+    const keys = ['1','2','3','4','5','6','7','8','9','','0','⌫'];
+
+    document.getElementById('app').innerHTML = `
+      <div class="lock-screen">
+        <div class="lock-inner">
+          <div class="lock-mark">🔒</div>
+          <h1>ZeeGym</h1>
+          <p class="muted">${cooldown > 0
+            ? 'Too many wrong tries. Wait ' + cooldown + ' seconds.'
+            : 'Enter your PIN to unlock.'}</p>
+          ${dots}
+          ${this.pinError ? `<p class="warn small">${esc(this.pinError)}</p>` : ''}
+          ${this.pinMode === 'digits' ? `
+            <div class="keypad">
+              ${keys.map(k => k === ''
+                ? '<span></span>'
+                : `<button class="key" data-action="${k === '⌫' ? 'pin-back' : 'pin-digit'}"
+                     data-value="${k === '⌫' ? '' : k}">${k}</button>`).join('')}
+            </div>` : ''}
+          <button class="btn primary" data-action="pin-submit" ${cooldown > 0 ? 'disabled' : ''}>Unlock</button>
+          <button class="link muted" data-action="pin-mode">
+            ${this.pinMode === 'digits' ? 'I used a passphrase' : 'Use the keypad'}
+          </button>
+          <p class="muted tiny lock-note">Your data is encrypted on this phone. There is no way to recover it
+            without the PIN — not by me, not by anyone.</p>
+        </div>
+      </div>`;
+    const field = document.getElementById('pass-input');
+    if (field) { field.oninput = () => { this.pinEntry = field.value; }; field.focus(); }
+  },
+
+  async attemptUnlock() {
+    if (!this.pinEntry) return;
+    this.pinError = '';
+    const result = await Vault.unlock(this.pinEntry);
+    if (result.ok) {
+      this.pendingState = result.state;
+      this.pinEntry = '';
+      this.start();
+      return;
+    }
+    this.pinEntry = '';
+    if (result.reason === 'cooldown') {
+      this.pinError = 'Locked for ' + result.seconds + ' seconds.';
+      setTimeout(() => this.renderLock(), 1000);
+    } else {
+      this.pinError = 'Wrong PIN. ' + (result.left || 0) + ' tries before a pause.';
+      haptic([60, 60, 60]);
+    }
+    this.renderLock();
   },
 
   /* ---- navigation ---- */
@@ -152,6 +235,14 @@ const App = {
     const remaining = document.getElementById('gym-remaining');
     if (remaining) remaining.textContent = '⌛ ~' + Math.max(0, Math.round(Gym.remainingSeconds() / 60)) + ' min left';
 
+    const stepTimer = document.getElementById('step-timer');
+    if (stepTimer && s.timer) {
+      const left = Gym.timerRemaining();
+      stepTimer.textContent = fmtDuration(left);
+      const stateNode = document.getElementById('step-timer-state');
+      if (stateNode) stateNode.textContent = left <= 0 ? 'done' : (Gym.timerPaused() ? 'paused' : 'running');
+    }
+
     if (s.phase === 'resting') {
       const left = Gym.restRemaining();
       const text = document.getElementById('rest-remaining');
@@ -199,6 +290,33 @@ const App = {
     const delta = parseFloat(target.getAttribute('data-delta'));
 
     switch (action) {
+      case 'pin-digit':
+        if (this.pinEntry.length < 32) { this.pinEntry += value; haptic(6); this.renderLock(); }
+        break;
+      case 'pin-back':
+        this.pinEntry = this.pinEntry.slice(0, -1);
+        this.renderLock();
+        break;
+      case 'pin-mode':
+        this.pinMode = this.pinMode === 'digits' ? 'pass' : 'digits';
+        this.pinEntry = '';
+        this.renderLock();
+        break;
+      case 'pin-submit': this.attemptUnlock(); break;
+      case 'lock-now':
+        if (Vault.isOn) { Vault.lock(); this.showLockScreen(); }
+        break;
+      case 'lock-setup': this.lockSetupSheet(); break;
+      case 'lock-save': this.saveLock(); break;
+      case 'lock-off': this.lockOffSheet(); break;
+      case 'lock-off-confirm': this.turnLockOff(); break;
+      case 'autolock': {
+        Vault.setAutoLockMinutes(parseInt(value, 10));
+        this.render();
+        this.toast('Auto-lock updated');
+        break;
+      }
+
       case 'tab': this.setTab(target.getAttribute('data-tab')); break;
       case 'back': this.back(); break;
       case 'nav': this.navigate(target.getAttribute('data-screen'), { id, title: target.getAttribute('data-title') }); break;
@@ -249,6 +367,51 @@ const App = {
 
       /* gym mode */
       case 'gym-begin': Gym.begin(); break;
+      case 'gym-budget': {
+        const template = Store.template(Gym.state.templateID);
+        const budget = value === '' ? null : parseInt(value, 10);
+        Gym.build(template, { budget });
+        this.render();
+        break;
+      }
+      case 'warmup-toggle': Gym.toggleWarmupItem(value); break;
+      case 'warmup-done': Gym.finishWarmup(false); break;
+      case 'warmup-skip':
+        this.confirmModal('Skip the warm-up? Cold muscles are the most common way people hurt themselves in a gym.',
+                          'Skip it anyway', () => Gym.finishWarmup(true), true);
+        break;
+      case 'start-timer':
+        Gym.startTimer('step', parseInt(value, 10), target.getAttribute('data-label') || 'Timer');
+        break;
+      case 'timer-toggle': Gym.toggleTimer(); break;
+      case 'timer-stop': Gym.stopTimer(); break;
+      case 'wrap-toggle': Gym.toggleWrapItem(value); break;
+      case 'massage-pick': Gym.setMassage(value || null, 10); break;
+      case 'wrap-done': {
+        const on = document.getElementById('wrap-cardio-on');
+        if (on && on.checked) {
+          const num = id => {
+            const node = document.getElementById(id);
+            const parsed = parseFloat(((node && node.value) || '').replace(',', '.'));
+            return isNaN(parsed) ? null : parsed;
+          };
+          Gym.state.cardio = {
+            modality: document.getElementById('wrap-cardio-type').value,
+            minutes: parseInt(document.getElementById('wrap-cardio-minutes').value, 10) || 0,
+            distanceKm: num('wrap-cardio-km'), speedKmh: num('wrap-cardio-speed'),
+            inclinePercent: num('wrap-cardio-incline'), averageHeartRate: num('wrap-cardio-hr'),
+            calories: null
+          };
+        } else {
+          Gym.state.cardio = null;
+        }
+        Store.save();
+        Gym.toSummary();
+        break;
+      }
+      case 'gym-later': Gym.doLater(); break;
+      case 'end-early': this.endEarlySheet(); break;
+      case 'end-early-reason': this.closeModal(); Gym.endEarly(value); break;
       case 'gym-close': this.setTab('home'); break;
       case 'gym-weight': Gym.adjustWeight(delta); break;
       case 'gym-weight-type': {
@@ -542,8 +705,8 @@ const App = {
       return;
     }
     if (event.target.id === 'photo-pose') { this.fillPhotos(); return; }
-    if (event.target.id === 'cardio-done') {
-      const fields = document.getElementById('cardio-fields');
+    if (event.target.id === 'wrap-cardio-on') {
+      const fields = document.getElementById('wrap-cardio-fields');
       if (fields) fields.classList.toggle('hidden', !event.target.checked);
     }
     if (event.target.id === 'import-file' && event.target.files[0]) {
@@ -579,22 +742,6 @@ const App = {
 
   finishWorkout() {
     const s = Gym.state;
-    const wantsCardio = (document.getElementById('cardio-done') || {}).checked;
-    if (wantsCardio) {
-      const num = elementID => {
-        const node = document.getElementById(elementID);
-        const value = parseFloat((node && node.value || '').replace(',', '.'));
-        return isNaN(value) ? null : value;
-      };
-      s.cardio = {
-        modality: document.getElementById('cardio-type').value,
-        minutes: parseInt(document.getElementById('cardio-minutes').value, 10) || 0,
-        distanceKm: num('cardio-km'), speedKmh: num('cardio-speed'),
-        inclinePercent: num('cardio-incline'), averageHeartRate: num('cardio-hr'), calories: null
-      };
-    } else {
-      s.cardio = null;
-    }
     const note = document.getElementById('session-note');
     s.note = note ? note.value.trim() : '';
     Store.save();
@@ -701,9 +848,100 @@ const App = {
         <p class="muted">Leaving saves your progress — you can pick up exactly where you stopped.
           Ending now keeps the sets you have already completed.</p>
         <button class="btn ghost" data-action="leave-workout">Leave and resume later</button>
+        <button class="btn ghost" data-action="end-early">Finish early — go to cooldown</button>
         ${Gym.completedSets() > 0 ? '<button class="btn warn-btn" data-action="end-keep">End now and keep what I did</button>' : ''}
         <button class="btn danger-btn" data-action="end-discard">Discard this workout</button>
         <button class="btn ghost" data-action="close-modal">Carry on</button>
+      </div>`);
+  },
+
+  lockSetupSheet() {
+    const changing = Vault.isOn;
+    this.modal(`
+      <div class="sheet-body">
+        <h2>${changing ? 'Change your PIN' : 'Turn on the app lock'}</h2>
+        <p class="muted small">Everything ZeeGym stores — training history, weight, measurements, notes and
+          progress photos — gets encrypted with a key made from your PIN. Without the PIN it is unreadable,
+          even through Safari's developer tools.</p>
+        <label>New PIN (6 digits or more, or a passphrase)
+          <input type="password" inputmode="numeric" id="lock-pin1" autocomplete="new-password"></label>
+        <label>Type it again
+          <input type="password" inputmode="numeric" id="lock-pin2" autocomplete="new-password"></label>
+        <div class="card warn-card">
+          <p class="small"><strong>There is no recovery.</strong> Forget it and the data is gone — I cannot
+            reset it and neither can anyone else. Export a backup first if you have months of history.</p>
+        </div>
+        <p class="muted tiny">A six-digit PIN stops someone who picks up your phone. It will not stop someone
+          who copies the encrypted data off the phone and attacks it at leisure — for that, use a passphrase
+          of a few words.</p>
+        <button class="btn primary" data-action="lock-save">${changing ? 'Change PIN' : 'Turn on the lock'}</button>
+      </div>`);
+  },
+
+  async saveLock() {
+    const first = (document.getElementById('lock-pin1') || {}).value || '';
+    const second = (document.getElementById('lock-pin2') || {}).value || '';
+    if (first.length < 6) { this.toast('Use at least 6 characters'); return; }
+    if (first !== second) { this.toast('The two entries do not match'); return; }
+    if (!Vault.available()) { this.toast('This browser cannot encrypt data'); return; }
+    try {
+      if (Vault.isOn && Vault.isUnlocked) {
+        await Vault.changeSecret(first, Store.state);
+      } else {
+        await Vault.enable(first, Store.state, 5);
+      }
+      this.closeModal();
+      this.render();
+      this.toast('App lock is on');
+    } catch (e) {
+      this.toast('Could not turn the lock on');
+    }
+  },
+
+  lockOffSheet() {
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Turn the lock off?</h2>
+        <p class="muted small">Your data goes back to being stored unencrypted on this phone. Anyone who
+          picks up the unlocked phone can open the app and read it.</p>
+        <button class="btn danger-btn" data-action="lock-off-confirm">Turn it off</button>
+        <button class="btn ghost" data-action="close-modal">Keep it on</button>
+      </div>`);
+  },
+
+  async turnLockOff() {
+    try {
+      await Vault.disable(Store.state);
+      this.closeModal();
+      this.render();
+      this.toast('App lock is off');
+    } catch (e) {
+      this.toast('Could not turn the lock off');
+    }
+  },
+
+  endEarlySheet() {
+    this.closeModal();
+    const left = Gym.remainingExerciseIDs();
+    const reasons = [
+      ['gymClosing', 'The gym is closing'],
+      ['outOfTime', 'I have run out of time'],
+      ['tired', 'I am too tired today'],
+      ['injury', 'Something hurts'],
+      ['other', 'Another reason']
+    ];
+    this.modal(`
+      <div class="sheet-body">
+        <h2>Finish early</h2>
+        <p class="muted small">${left.length
+          ? 'You still have ' + left.length + ' exercise' + (left.length === 1 ? '' : 's') +
+            ' untouched: ' + esc(left.map(id => Store.exerciseName(id)).join(', ')) +
+            '. They will be first in the queue next time.'
+          : 'Everything has at least one set logged.'}</p>
+        <p class="muted small">Why are you stopping? It changes what I suggest next session.</p>
+        ${reasons.map(([id, label]) =>
+          `<button class="btn ghost" data-action="end-early-reason" data-value="${id}">${label}</button>`).join('')}
+        <button class="btn ghost" data-action="close-modal">Cancel</button>
       </div>`);
   },
 
