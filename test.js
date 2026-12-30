@@ -34,7 +34,7 @@ const files = ['js/data.js','js/basicfit.js','js/pelvic.js','js/util.js','js/loc
 const src = files.map(f => fs.readFileSync(f,'utf8')).join('\n');
 const run = new Function('window','document','navigator','localStorage','requestAnimationFrame',
   'cancelAnimationFrame','prompt','confirm','FileReader','Blob','btoa','atob','TextEncoder','TextDecoder',
-  src + '\n; return {App, Store, Gym, Coach, Progression, DATA, GymScreens, Figures, Vault, BASIC_FIT_KIT, kitLine, warmupFor, PelvicTrainer, PELVIC_PROTOCOL};');
+  src + '\n; return {App, Store, Gym, Coach, Progression, DATA, GymScreens, Figures, Vault, BASIC_FIT_KIT, kitLine, warmupFor, PelvicTrainer, PELVIC_PROTOCOL, ladderFor, snapToLadder, stepLadder, loadHint, PIN_STACK};');
 const api = run(window, window.document, window.navigator, window.localStorage,
   global.requestAnimationFrame, global.cancelAnimationFrame, global.prompt, global.confirm,
   window.FileReader, window.Blob, global.btoa, global.atob, global.TextEncoder, global.TextDecoder);
@@ -95,6 +95,17 @@ check('begin goes to the warm-up and starts the clock', () => {
   if (!Gym.state.startedAt) throw new Error('no start time');
   if (Gym.state.phase !== 'warmup') throw new Error('phase ' + Gym.state.phase);
 });
+check('logging a set takes two steps, not three', () => {
+  const probe = JSON.parse(JSON.stringify(Gym.state));
+  Gym.finishWarmup(true);
+  if (Gym.state.phase !== 'exercise') throw new Error('phase ' + Gym.state.phase);
+  const e = Gym.current();
+  Gym.completeSet(e.workingWeight, 10, 2, '');
+  if (Gym.state.phase !== 'resting') throw new Error('a set should go straight to rest, got ' + Gym.state.phase);
+  Gym.endRest();
+  if (Gym.state.phase !== 'exercise') throw new Error('rest should return to the exercise');
+  Gym.state = probe;
+});
 check('warm-up has raise, mobilise and rehearse', () => {
   const parts = Gym.warmup().parts.map(p => p.title);
   if (parts.join() !== 'Raise,Mobilise,Rehearse') throw new Error(parts.join());
@@ -131,13 +142,63 @@ check('machine busy: do this later', () => {
   if (Gym.current().exerciseID === first) throw new Error('did not move on');
   if (Gym.state.exercises[Gym.state.exercises.length - 1].exerciseID !== first) throw new Error('not requeued');
 });
-check('weight adjust + manual note', () => {
+check('weight steps one notch of the real equipment', () => {
   const before = Gym.current().workingWeight;
-  Gym.adjustWeight(50);
-  if (Gym.current().workingWeight !== before + 50) throw new Error('not adjusted');
-  if (!Gym.manualNote()) throw new Error('no coaching note on manual change');
+  Gym.adjustWeight(1);
+  const after = Gym.current().workingWeight;
+  if (after === before) throw new Error('did not move');
+  const ladder = api.ladderFor(Gym.current().exerciseID);
+  if (ladder && !ladder.includes(after)) throw new Error(after + ' is not on the equipment: ' + ladder.slice(0, 6));
   Gym.resetWeight();
   if (Gym.current().manual) throw new Error('reset failed');
+});
+check('pin-loaded stack matches the machine in the photo', () => {
+  const stack = api.ladderFor('machine_chest_press');
+  [4.5, 11, 18, 25, 32, 39, 45, 52, 59, 66, 134].forEach(v => {
+    if (!stack.includes(v)) throw new Error(v + ' kg missing from the stack');
+  });
+  if (api.snapToLadder(20, stack) !== 18) throw new Error('20 kg should snap to 18');
+  if (api.stepLadder(39, stack, 1) !== 45) throw new Error('39 should step to 45');
+  if (api.stepLadder(39, stack, -1) !== 32) throw new Error('39 should step down to 32');
+  const hint = api.loadHint('machine_chest_press', 39);
+  if (hint !== 'pin 6 · 85 lb') throw new Error('hint reads ' + hint);
+});
+check('dumbbells and barbells use their own numbers', () => {
+  if (api.stepLadder(6, api.ladderFor('biceps_curl_db'), 1) !== 7) throw new Error('dumbbell step');
+  if (api.ladderFor('biceps_curl_db').includes(39)) throw new Error('dumbbells should not use stack numbers');
+  if (api.loadHint('biceps_curl_db', 6) !== 'each hand') throw new Error('dumbbell hint');
+});
+check('recommendations land on real equipment', () => {
+  Store.template('upper').prescriptions.forEach(p => {
+    const ladder = api.ladderFor(p.exerciseID);
+    if (!ladder) return;
+    const rec = Progression.recommend(p);
+    if (rec.weight > 0 && !ladder.includes(rec.weight)) {
+      throw new Error(p.exerciseID + ' recommended ' + rec.weight + ', not on the equipment');
+    }
+  });
+});
+check('warm-up names the machine and the real warm-up weight', () => {
+  const rehearse = Gym.warmupItems().filter(i => i.part === 'Rehearse');
+  if (!rehearse.length) throw new Error('no rehearse items');
+  rehearse.forEach(item => {
+    if (!item.weight && item.weight !== 0) throw new Error('no weight computed');
+    if (!item.machine) throw new Error('no machine named for ' + item.name);
+    const ladder = api.ladderFor(Gym.state.exercises[0].exerciseID);
+    if (ladder && !ladder.includes(item.weight)) throw new Error('warm-up weight off the equipment');
+  });
+  const cardio = Gym.warmupItems().find(i => i.part === 'Raise');
+  if (!cardio.machine) throw new Error('the cardio warm-up should say which machine');
+});
+check('info is behind a button, not on the screen', () => {
+  App.view = { name: 'gym', params: {} };
+  Gym.state.phase = 'exercise';
+  App.render();
+  const html = document.getElementById('app').innerHTML;
+  if (!html.includes('exercise-info')) throw new Error('no info button');
+  const def = Store.exercise(Gym.current().exerciseID);
+  if (html.includes(def.why)) throw new Error('the long rationale is still on the main screen');
+  if (def.mistakes.some(m => html.includes(m))) throw new Error('mistakes are still on the main screen');
 });
 check('swap exercise', () => {
   const sheet = api.GymScreens.swapSheet();
@@ -147,14 +208,15 @@ check('full workout: every set of every exercise', () => {
   let guard = 0;
   while (Gym.state.phase !== 'wrapup' && guard++ < 300) {
     const phase = Gym.state.phase;
-    if (phase === 'exercise') { Gym.startSet(); }
-    else if (phase === 'setEntry') {
+    if (phase === 'exercise') {
       const e = Gym.current();
       Gym.completeSet(e.workingWeight, e.prescription.repHigh, 2, '');
-    }
-    else if (phase === 'resting') { Gym.endRest(); }
-    else if (phase === 'exerciseSummary') { Gym.completeExercise('comfortable', ''); }
-    else throw new Error('unexpected phase ' + phase);
+    } else if (phase === 'resting') {
+      if (Gym.state.endOfExercise) Gym.completeExercise('comfortable', '');
+      else Gym.endRest();
+    } else if (phase === 'warmup') {
+      Gym.finishWarmup(true);
+    } else throw new Error('unexpected phase ' + phase);
     App.render();
   }
   if (Gym.state.phase !== 'wrapup') throw new Error('never reached wrap-up, guard=' + guard);
@@ -204,7 +266,6 @@ check('gym closing early: what is left is recorded', () => {
   Gym.build(Store.template('upper'));
   Gym.begin();
   Gym.finishWarmup(true);
-  Gym.startSet();
   Gym.completeSet(20, 10, 2, '');
   Gym.endRest();
   Gym.endEarly('gymClosing');
@@ -245,7 +306,7 @@ check('reload keeps data', () => {
 check('interrupted session resumes', () => {
   Gym.build(Store.template('upper'));
   Gym.begin();
-  Gym.startSet();
+  Gym.finishWarmup(true);
   Gym.completeSet(20, 10, 2, '');
   const setsDone = Gym.completedSets();
   Store.state = null; Store.load();

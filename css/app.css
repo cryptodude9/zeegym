@@ -295,3 +295,50 @@ details[open] summary:after{content:"⌃"}
   color:var(--text);font-size:23px;font-weight:600;font-family:inherit}
 .key:active{background:var(--accent);color:#06130b}
 .lock-inner input[type=password]{text-align:center;font-size:18px;letter-spacing:2px;margin:18px 0 4px}
+
+/* ---- lifting screen: big numbers, few words ---- */
+.pad.lift{padding-top:6px}
+.lift-name{font-size:24px;margin:0 0 2px;line-height:1.15}
+.info-btn{flex:0 0 34px;width:34px;height:34px;border-radius:50%;border:1px solid var(--stroke);
+  background:var(--raised);color:var(--accent);font-size:15px;font-weight:700;font-family:Georgia,serif;
+  font-style:italic;line-height:1}
+.info-btn:active{background:var(--accent);color:#06130b}
+.set-line{margin:10px 0 2px}
+.dots{display:flex;gap:6px}
+.set-dot{width:9px;height:9px;border-radius:50%;background:rgba(255,255,255,.14)}
+.set-dot.done{background:var(--accent)}
+.set-dot.now{box-shadow:0 0 0 2px rgba(73,222,128,.35)}
+
+.dial{display:flex;align-items:center;gap:10px;margin:10px 0}
+.dial button:not(.dial-value){width:62px;height:62px;flex:0 0 62px;border-radius:18px;
+  border:1px solid var(--stroke);background:var(--raised);color:var(--text);font-size:26px;
+  font-weight:600;font-family:inherit}
+.dial button:not(.dial-value):active{background:var(--accent);color:#06130b}
+.dial .dial-value{flex:1 1 auto;min-width:0;background:none;border:none;color:var(--text);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:0;padding:0;font:inherit}
+.dial .dial-value strong{font-size:44px;font-weight:700;letter-spacing:-1.5px;color:var(--accent);
+  line-height:1.05;font-variant-numeric:tabular-nums}
+.dial .dial-value span{font-size:11px;color:var(--faint)}
+
+.rir-line{margin:14px 0 4px}
+.rir-line .choice-row.tight{gap:6px;margin:5px 0 0}
+.rir-line .choice{padding:10px 4px;font-size:14px}
+.quiet-links{justify-content:space-around;margin-top:6px}
+.quiet-links .link{font-size:13px}
+
+
+.feel-row .choice{padding:11px 2px;font-size:12px;font-weight:600}
+
+.card.tight-card{padding:12px 14px}
+.card.tight-card h3{margin-bottom:4px}
+.warm-item{background:none;border:none;color:var(--text);font:inherit;text-align:left;padding:0}
+.warm-item strong{display:block;font-size:15px;font-weight:600}
+.warm-item span{display:block}
+.step-row .step-check{font-size:13px}
+
+/* Five choices, full words, two rows — never a clipped "Too". */
+.feel-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;width:100%;max-width:340px;margin:4px 0 2px}
+.feel-row .choice{flex:none;width:auto;min-width:0;padding:11px 6px;font-size:13px;font-weight:600;
+  white-space:normal;line-height:1.2}
+.feel-row .choice:nth-child(4){grid-column:span 1}
+.feel-row .choice:nth-child(5){grid-column:span 2}

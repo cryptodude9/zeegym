@@ -127,9 +127,9 @@ Three things fix most of it: stand up every hour or so, the hip flexor routine a
 };
 
 const FEELINGS = [
-  { id: 'tooEasy', label: 'Too easy' },
-  { id: 'comfortable', label: 'Comfortable' },
-  { id: 'challenging', label: 'Challenging but manageable' },
-  { id: 'tooHard', label: 'Too difficult' },
-  { id: 'pain', label: 'Pain or discomfort' }
+  { id: 'tooEasy', label: 'Too easy', shortLabel: 'Too easy' },
+  { id: 'comfortable', label: 'Comfortable', shortLabel: 'Comfortable' },
+  { id: 'challenging', label: 'Challenging but manageable', shortLabel: 'Challenging' },
+  { id: 'tooHard', label: 'Too difficult', shortLabel: 'Too hard' },
+  { id: 'pain', label: 'Pain or discomfort', shortLabel: 'Pain' }
 ];

@@ -569,6 +569,16 @@ const Progression = {
     const id = prescription.exerciseID;
     const def = Store.exercise(id);
     const increment = def ? def.increment : 2.5;
+    const ladder = ladderFor(id);
+    /* A pin stack cannot be set to 21.5 kg. Round every suggestion onto the
+       real equipment, and make sure "go up" means at least the next notch. */
+    const fit = (kg, from) => {
+      if (!ladder) return kg;
+      let snapped = snapToLadder(kg, ladder);
+      if (from !== undefined && kg > from && snapped <= from) snapped = stepLadder(from, ladder, 1);
+      if (from !== undefined && kg < from && snapped >= from) snapped = stepLadder(from, ladder, -1);
+      return snapped;
+    };
 
     if (!increment) {
       return { weight: 0, reason: 'Bodyweight movement — log reps, or seconds for holds.',
@@ -577,7 +587,7 @@ const Progression = {
 
     const last = Store.lastPerformance(id, excludeSessionID);
     if (!last) {
-      const start = FIRST_TIME_WEIGHTS[id] !== undefined ? FIRST_TIME_WEIGHTS[id] : 10;
+      const start = fit(FIRST_TIME_WEIGHTS[id] !== undefined ? FIRST_TIME_WEIGHTS[id] : 10);
       return { weight: start, source: 'firstTime', conservative: true,
                reason: 'First time doing this. Start here, keep 3–4 reps in reserve and adjust once you feel the movement.' };
     }
@@ -593,20 +603,20 @@ const Progression = {
       if (def && def.loadNote && def.loadNote.indexOf('machine') >= 0) {
         reason += ' Check it is the same machine before trusting the number.';
       }
-      return { weight: Math.max(roundTo(topWeight * 0.9, increment), increment),
+      return { weight: fit(Math.max(roundTo(topWeight * 0.9, increment), increment), topWeight),
                reason, source: 'importedHistory', conservative: true };
     }
 
     if (daysSince >= 21) {
       const factor = daysSince >= 56 ? 0.80 : 0.90;
-      return { weight: Math.max(roundTo(topWeight * factor, increment), increment),
+      return { weight: fit(Math.max(roundTo(topWeight * factor, increment), increment), topWeight),
                source: 'deload', conservative: true,
                reason: daysSince + ' days since you last did this. Coming back ' +
                  Math.round((1 - factor) * 100) + '% lighter for one session, then straight back up.' };
     }
 
     if (feeling === 'pain') {
-      return { weight: Math.max(roundTo(topWeight * 0.8, increment), increment),
+      return { weight: fit(Math.max(roundTo(topWeight * 0.8, increment), increment), topWeight),
                source: 'deload', conservative: true,
                reason: 'You reported discomfort here last time. Much lighter today, and stop immediately if it returns — consider the alternative exercise instead.' };
     }
@@ -617,7 +627,7 @@ const Progression = {
     const avgRIR = rirValues.length ? rirValues.reduce((a, b) => a + b, 0) / rirValues.length : null;
 
     if (feeling === 'tooHard' || lowestReps < prescription.repLow) {
-      return { weight: Math.max(roundTo(topWeight * 0.9, increment), increment),
+      return { weight: fit(Math.max(roundTo(topWeight * 0.9, increment), increment), topWeight),
                source: 'lastSession', conservative: false,
                reason: 'Last time you managed ' + Store.summaryLine(last.log) + ', which fell short of ' +
                  repRange(prescription) +
@@ -625,7 +635,7 @@ const Progression = {
     }
 
     if ((hitTop && (avgRIR === null || avgRIR >= 1)) || feeling === 'tooEasy') {
-      const suggested = roundTo(topWeight + increment, increment);
+      const suggested = ladder ? stepLadder(topWeight, ladder, 1) : roundTo(topWeight + increment, increment);
       const why = feeling === 'tooEasy'
         ? 'You said it felt too easy last time'
         : 'You hit the top of the range (' + prescription.repHigh + ' reps) on every set';
@@ -635,7 +645,7 @@ const Progression = {
                  prescription.repLow + ' — that is normal.' };
     }
 
-    return { weight: topWeight, source: 'lastSession', conservative: false,
+    return { weight: fit(topWeight), source: 'lastSession', conservative: false,
              reason: 'Same weight as last time (' + Store.summaryLine(last.log) +
                '). Add reps before adding weight — once all sets reach ' +
                prescription.repHigh + ', the load goes up.' };

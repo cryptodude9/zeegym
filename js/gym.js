@@ -25,7 +25,13 @@ const Gym = {
   get state() { return Store.state.active; },
   set state(value) { Store.state.active = value; Store.save(); },
 
-  canResume() { return !!this.state && this.state.phase !== 'finished'; },
+  canResume() {
+    if (!this.state) return false;
+    /* Sessions saved before the screens were merged. */
+    if (this.state.phase === 'setEntry') this.state.phase = 'exercise';
+    if (this.state.phase === 'exerciseSummary') { this.state.endOfExercise = true; this.state.phase = 'resting'; }
+    return this.state.phase !== 'finished';
+  },
 
   /* ---- building ---- */
 
@@ -58,7 +64,7 @@ const Gym = {
     this.state = {
       sessionID: uid(), templateID: template.id, title: template.name, subtitle: template.subtitle,
       startedAt: null, finishedAt: null, exerciseIndex: 0, setIndex: 0,
-      exercises, phase: 'overview', restEndsAt: null, restTotal: 0, restPaused: null,
+      exercises, phase: 'overview', restEndsAt: null, restTotal: 0, restPaused: null, endOfExercise: false,
       cardio: null, massage: null, rating: 2, note: '', cardioMinutes: template.cardio.minutes,
       cardioGuidance: template.cardio.guidance, records: [],
       budget: opts.budget || null, dropped,
@@ -132,10 +138,41 @@ const Gym = {
     return warmupFor(this.state.templateID, this.state.budget === 30);
   },
 
+  /* The lift worth rehearsing is the first heavy one, not a light technique set. */
+  firstLoadedExercise() {
+    const list = this.state.exercises;
+    return list.find(e => !e.prescription.isTechniqueWork && e.workingWeight > 0) || list[0];
+  },
+
   warmupItems() {
     const out = [];
+    const first = this.firstLoadedExercise();
+    const kit = first ? kitFor(first.exerciseID) : null;
+    const ladder = first ? ladderFor(first.exerciseID) : null;
+
     this.warmup().parts.forEach((part, pi) => {
-      part.items.forEach((item, ii) => out.push(Object.assign({ key: pi + '-' + ii, part: part.title }, item)));
+      part.items.forEach((item, ii) => {
+        const entry = Object.assign({ key: pi + '-' + ii, part: part.title }, item);
+        /* "First exercise — 50%" becomes the real lift, on the real machine,
+           at a weight that actually exists on that stack. */
+        if (entry.firstExercise && first) {
+          const second = /75/.test(entry.name);
+          let weight;
+          if (ladder) {
+            /* A pin stack is coarse: 50% and 75% often land on the same plate.
+               Ramp by pins instead — two below, then one below the working set. */
+            const working = ladder.indexOf(snapToLadder(first.workingWeight, ladder));
+            weight = ladder[Math.max(0, working - (second ? 1 : 2))];
+          } else {
+            weight = Math.round(first.workingWeight * (second ? 0.75 : 0.5) * 2) / 2;
+          }
+          entry.name = first.displayName + ' — warm-up set';
+          entry.machine = kit ? (kit.machine || kit.kit) : null;
+          entry.weight = weight;
+          entry.hint = loadHint(first.exerciseID, weight);
+        }
+        out.push(entry);
+      });
     });
     return out;
   },
@@ -219,11 +256,15 @@ const Gym = {
     }
   },
 
-  adjustWeight(delta) {
+  adjustWeight(direction) {
     const s = this.state;
     const e = this.current();
     if (!e) return;
-    e.workingWeight = Math.max(0, Math.round((e.workingWeight + delta) * 100) / 100);
+    const ladder = ladderFor(e.exerciseID);
+    const def = Store.exercise(e.exerciseID);
+    e.workingWeight = ladder
+      ? stepLadder(e.workingWeight, ladder, direction)
+      : Math.max(0, Math.round((e.workingWeight + direction * (def ? def.increment : 2.5)) * 100) / 100);
     e.manual = true;
     e.sets.forEach(set => { if (!set.done) set.weight = e.workingWeight; });
     this.state = s;
@@ -299,9 +340,10 @@ const Gym = {
     App.render();
   },
 
+  /* Kept so an old saved session does not break; the set is logged inline now. */
   startSet() {
     const s = this.state;
-    s.phase = 'setEntry';
+    s.phase = 'exercise';
     this.state = s;
     Beeper.unlock();
     haptic(18);
@@ -318,14 +360,10 @@ const Gym = {
     e.sets.forEach((set, i) => { if (i > s.setIndex && !set.done) set.weight = weight; });
 
     const isLast = s.setIndex >= e.prescription.sets - 1;
-    if (isLast) {
-      s.phase = 'exerciseSummary';
-      this.state = s;
-    } else {
-      s.setIndex += 1;
-      this.state = s;
-      this.startRest(e.prescription.restSeconds);
-    }
+    s.endOfExercise = isLast;
+    if (!isLast) s.setIndex += 1;
+    this.state = s;
+    this.startRest(isLast ? 90 : e.prescription.restSeconds);
     haptic([10, 40, 10]);
     App.render();
   },
@@ -335,12 +373,14 @@ const Gym = {
     const e = this.current();
     if (!e) return;
     if (s.setIndex >= e.prescription.sets - 1) {
-      s.phase = 'exerciseSummary';
+      s.endOfExercise = true;
+      this.state = s;
+      this.startRest(60);
     } else {
       s.setIndex += 1;
       s.phase = 'exercise';
+      this.state = s;
     }
-    this.state = s;
     App.render();
   },
 
@@ -430,11 +470,14 @@ const Gym = {
     if (note) e.notes = e.notes ? e.notes + '\n' + note : note;
     Store.recordFeedback(feeling, e.exerciseID);
 
+    s.endOfExercise = false;
     if (s.exerciseIndex + 1 < s.exercises.length) {
       s.exerciseIndex += 1;
       s.setIndex = 0;
+      s.phase = 'exercise';
+      s.restEndsAt = null;
+      s.restPaused = null;
       this.state = s;
-      this.startRest(90);
     } else {
       s.phase = 'wrapup';
       this.state = s;
@@ -610,9 +653,8 @@ const GymScreens = {
       case 'warmup': return this.header() + this.warmupScreen();
       case 'wrapup': return this.header() + this.wrapupScreen();
       case 'exercise': return this.header() + this.exercise();
-      case 'setEntry': return this.header() + this.setEntry();
+      case 'setEntry': return this.header() + this.exercise();
       case 'resting': return this.header() + this.rest();
-      case 'exerciseSummary': return this.header() + this.exerciseSummary();
       case 'finished': return this.finished();
       default: return '';
     }
@@ -734,44 +776,50 @@ const GymScreens = {
     const warmup = Gym.warmup();
     const items = Gym.warmupItems();
     const doneCount = items.filter(i => s.warmupDone.includes(i.key)).length;
-    const timer = s.timer;
+    const first = s.exercises[0];
+    const firstKit = first ? kitFor(first.exerciseID) : null;
+
+    const line = item => {
+      const done = s.warmupDone.includes(item.key);
+      const name = item.name;
+      const where = item.machine || item.kit || (item.where || '').replace(' zone', '');
+      const load = item.weight
+        ? fmtWeight(item.weight) + (item.hint ? ' (' + item.hint + ')' : '')
+        : null;
+      const meta = [load, item.reps, where].filter(Boolean).join(' · ');
+      return `
+        <div class="step-row${done ? ' done' : ''}">
+          <button class="step-check" data-action="warmup-toggle" data-value="${item.key}">${done ? '✓' : ''}</button>
+          <button class="grow warm-item" data-action="warmup-detail" data-value="${esc(item.key)}">
+            <strong>${esc(name)}</strong>
+            <span class="muted tiny">${esc(meta)}</span>
+          </button>
+          ${item.seconds ? `<button class="mini-btn" data-action="start-timer" data-value="${item.seconds}"
+             data-label="${esc(name)}">${timerLabel(item.seconds)}</button>` : ''}
+        </div>`;
+    };
 
     return `
       <div class="pad">
-        <p class="eyebrow accent">WARM-UP · ABOUT ${warmup.minutes} MINUTES</p>
-        <h1>Before you lift</h1>
-        <p class="muted">${warmup.short
-          ? 'Short version, because you are tight on time. Never skip it completely — cold muscles are how people get hurt.'
-          : 'Three parts: raise your temperature, open the joints you are about to load, then rehearse the first lift. This is the part most people skip and then wonder why a shoulder hurts.'}</p>
-
+        <div class="row space top">
+          <div class="grow">
+            <h1 class="lift-name">Warm-up</h1>
+            <p class="muted small">${warmup.minutes} min · ${doneCount}/${items.length} done</p>
+          </div>
+          <button class="info-btn" data-action="warmup-info" aria-label="Why">i</button>
+        </div>
         <div class="bar"><span style="width:${items.length ? doneCount / items.length * 100 : 0}%"></span></div>
-        <p class="muted tiny">${doneCount} of ${items.length} done</p>
 
-        ${timer ? this.timerCard() : ''}
+        ${s.timer ? this.timerCard() : ''}
 
-        ${warmup.parts.map((part, pi) => `
-          <div class="card">
+        ${warmup.parts.map(part => `
+          <div class="card tight-card">
             <h3>${esc(part.title)}</h3>
-            <p class="muted small">${esc(part.note)}</p>
-            ${part.items.map((item, ii) => {
-              const key = pi + '-' + ii;
-              const done = s.warmupDone.includes(key);
-              return `
-                <div class="step-row${done ? ' done' : ''}">
-                  <button class="step-check" data-action="warmup-toggle" data-value="${key}">${done ? '✓' : '○'}</button>
-                  <div class="grow">
-                    <strong>${esc(item.name)}</strong>
-                    <span class="muted tiny">${item.reps ? esc(item.reps) + ' · ' : ''}${item.seconds ? Math.round(item.seconds / 60 * 10) / 10 + ' min' : ''}${item.where ? ' · ' + esc(item.where) : ''}</span>
-                    <span class="muted small">${esc(item.detail)}</span>
-                  </div>
-                  ${item.seconds ? `<button class="mini-btn" data-action="start-timer" data-value="${item.seconds}"
-                     data-label="${esc(item.name)}">▶ ${timerLabel(item.seconds)}</button>` : ''}
-                </div>`;
-            }).join('')}
+            ${items.filter(i => i.part === part.title).map(line).join('')}
           </div>`).join('')}
 
-        <button class="btn primary" data-action="warmup-done">WARM-UP DONE — START LIFTING</button>
-        <button class="link muted center" data-action="warmup-skip">Skip the warm-up today</button>
+        <button class="btn primary" data-action="warmup-done">START LIFTING</button>
+        <button class="link muted center" data-action="warmup-skip">Skip the warm-up</button>
       </div>`;
   },
 
@@ -894,155 +942,80 @@ const GymScreens = {
       </div>`;
   },
 
+  /* One screen to do the set on. Everything explanatory lives behind the ⓘ. */
   exercise() {
     const s = Gym.state;
     const e = Gym.current();
     const def = Store.exercise(e.exerciseID);
-    const tech = Store.technique(e.exerciseID);
-    const note = Gym.manualNote();
+    const kit = kitFor(e.exerciseID);
+    const hint = loadHint(e.exerciseID, e.workingWeight);
+    const entry = App.entry;
+    const bodyweight = !def.increment;
+
+    const dots = e.sets.map((set, i) =>
+      `<span class="set-dot${set.done ? ' done' : ''}${i === s.setIndex ? ' now' : ''}"></span>`).join('');
 
     return `
-      <div class="pad">
-        <h1>${esc(e.displayName)}</h1>
-        <p class="accent strong">Set ${s.setIndex + 1} of ${e.prescription.sets}</p>
-        ${e.owed ? '<span class="pill pill-warn">Owed from last session</span>' : ''}
-        ${e.deferred ? '<span class="pill pill-blue">Came back to this one</span>' : ''}
-
-        ${this.kitCard(e)}
-
-        ${figureHTML(def)}
-
-        <div class="card">${muscleMapHTML(def)}</div>
-
-        <div class="card">
-          <div class="row space">
-            <h3>${e.manual ? 'Your weight' : 'Recommended weight'}</h3>
-            ${e.manual ? '<button class="link blue" data-action="gym-reset-weight">Reset</button>' : ''}
+      <div class="pad lift">
+        <div class="row space top">
+          <div class="grow">
+            <h1 class="lift-name">${esc(e.displayName)}</h1>
+            <p class="muted small">${esc(kit ? (kit.machine || kit.kit) : '')}${kit ? ' · ' + esc(kit.zone) : ''}</p>
           </div>
-          ${def.increment > 0 ? `
-            <div class="stepper">
-              <button data-action="gym-weight" data-delta="${-def.increment}">−</button>
-              <button class="stepper-value" data-action="gym-weight-type">
-                <strong>${fmtNumber(e.workingWeight)}</strong><span>kg · tap to type</span>
-              </button>
-              <button data-action="gym-weight" data-delta="${def.increment}">+</button>
-            </div>` : `<p class="accent strong">Bodyweight — no load to set</p>`}
-          <p class="muted small">${esc(e.recommendationReason)}</p>
-          ${note ? `<div class="inline-warn"><span class="tiny">YOU CHANGED THIS YOURSELF</span><p>${esc(note)}</p></div>` : ''}
+          <button class="info-btn" data-action="exercise-info" aria-label="Instructions">i</button>
         </div>
 
-        <div class="tiles three">
-          <div class="tile"><strong>${repRange(e.prescription)}</strong><span>Target reps</span></div>
-          <div class="tile"><strong class="blue">${e.prescription.restSeconds}s</strong><span>Rest after</span></div>
-          <div class="tile"><strong class="blue">${esc(e.prescription.rirTarget)}</strong><span>Reps in reserve</span></div>
+        ${figureHTML(def, false)}
+
+        <div class="row space set-line">
+          <span class="dots">${dots}</span>
+          <span class="muted small">Set ${s.setIndex + 1} of ${e.prescription.sets} · target ${repRange(e.prescription)}</span>
         </div>
 
-        ${tech ? `<div class="card accent-card"><p><strong>🔑 ${esc(tech.keyCue)}</strong></p></div>` : ''}
+        ${bodyweight ? '' : `
+        <div class="dial">
+          <button data-action="gym-weight" data-delta="-1">−</button>
+          <button class="dial-value" data-action="gym-weight-type">
+            <strong>${fmtNumber(e.workingWeight)}</strong><span>kg${hint ? ' · ' + esc(hint) : ''}</span>
+          </button>
+          <button data-action="gym-weight" data-delta="1">+</button>
+        </div>`}
 
-        ${tech ? `<details class="card">
-          <summary>Grip, angles and form</summary>
-          <div class="details-body">
-            <h4>GRIP</h4><p>${esc(tech.grip)}</p>
-            <h4>ANGLES</h4><ul class="bullets">${tech.angles.map(a => `<li>${esc(a)}</li>`).join('')}</ul>
-            ${tech.footPosition ? `<h4>FEET</h4><p>${esc(tech.footPosition)}</p>` : ''}
-            ${tech.machineSetup ? `<h4>MACHINE SET-UP</h4><p>${esc(tech.machineSetup)}</p>` : ''}
-            <h4 class="danger">AVOID</h4>
-            <ul class="bullets danger-bullets">${def.mistakes.slice(0, 3).map(m => `<li>${esc(m)}</li>`).join('')}</ul>
-            <h4>BREATHING</h4><p>${esc(def.breathing)}</p>
-          </div>
-        </details>` : ''}
-
-        <div class="card">
-          <h3>Sets</h3>
-          ${e.sets.map((set, i) => `
-            <div class="row space set-row">
-              <span>${set.done ? '✓' : '○'} Set ${i + 1}</span>
-              <span>${set.done
-                ? (set.weight > 0 ? fmtWeight(set.weight) + ' × ' + set.reps : set.reps + ' reps') +
-                  (set.rir !== null && set.rir !== undefined ? ' <span class="pill pill-blue">RIR ' + set.rir + '</span>' : '')
-                : '<span class="muted">pending</span>'}</span>
-            </div>`).join('')}
+        <div class="dial">
+          <button data-action="entry-reps" data-delta="-1">−</button>
+          <div class="dial-value"><strong id="entry-reps">${entry.reps}</strong><span>${def.pattern === 'plank' ? 'seconds' : 'reps'}</span></div>
+          <button data-action="entry-reps" data-delta="1">+</button>
         </div>
 
-        <div class="card">
-          <h3>Machine taken?</h3>
-          <p class="muted small">Do not stand and wait. Either swap it for something that trains the same
-            thing, or move on and come back — the order inside a session matters far less than finishing it.</p>
-          <div class="row gap">
-            <button class="btn ghost" data-action="gym-swap">Swap exercise</button>
-            <button class="btn ghost" data-action="gym-later">Do this later</button>
+        <div class="rir-line">
+          <span class="muted tiny">LEFT IN THE TANK</span>
+          <div class="choice-row tight">
+            ${[0, 1, 2, 3, 4].map(v => `<button class="choice${entry.rir === v ? ' on' : ''}"
+              data-action="entry-rir" data-value="${v}">${v === 4 ? '4+' : v}</button>`).join('')}
           </div>
         </div>
 
-        <button class="btn ghost" data-action="open-exercise" data-id="${esc(e.exerciseID)}">Full instructions</button>
+        <button class="btn primary" data-action="entry-done">DONE — SET ${s.setIndex + 1}</button>
 
-        <button class="btn primary" data-action="gym-start-set">START SET ${s.setIndex + 1}</button>
-        <button class="link muted center" data-action="gym-skip-set">Skip this set</button>
-      </div>`;
-  },
-
-  setEntry() {
-    const s = Gym.state;
-    const e = Gym.current();
-    const def = Store.exercise(e.exerciseID);
-    const isHold = def.pattern === 'plank';
-    const defaultRIR = parseInt(e.prescription.rirTarget, 10) || 2;
-
-    return `
-      <div class="pad">
-        <h2>${esc(e.displayName)} — Set ${s.setIndex + 1} of ${e.prescription.sets}</h2>
-        <p class="muted">Target ${repRange(e.prescription)} reps, ${esc(e.prescription.rirTarget)} in reserve</p>
-
-        ${def.increment > 0 ? `
-        <div class="card">
-          <h3>Weight actually used</h3>
-          <div class="stepper">
-            <button data-action="entry-weight" data-delta="${-def.increment}">−</button>
-            <div class="stepper-value"><strong id="entry-weight">${fmtNumber(e.workingWeight)}</strong><span>kg</span></div>
-            <button data-action="entry-weight" data-delta="${def.increment}">+</button>
-          </div>
-        </div>` : ''}
-
-        <div class="card">
-          <h3>${isHold ? 'Seconds held' : 'Reps completed'}</h3>
-          <div class="stepper">
-            <button data-action="entry-reps" data-delta="${isHold ? -5 : -1}">−</button>
-            <div class="stepper-value"><strong id="entry-reps">${e.prescription.repHigh}</strong><span>${isHold ? 'sec' : 'reps'}</span></div>
-            <button data-action="entry-reps" data-delta="${isHold ? 5 : 1}">+</button>
-          </div>
+        <div class="row quiet-links">
+          <button class="link muted" data-action="gym-swap">Swap</button>
+          <button class="link muted" data-action="gym-later">Do later</button>
+          <button class="link muted" data-action="gym-skip-set">Skip set</button>
         </div>
-
-        <div class="card">
-          <h3>How many more could you have done?</h3>
-          <p class="muted small">Reps in reserve — aim for 1 to 3 on working sets.</p>
-          <div class="choice-row" id="rir-row">
-            ${[0, 1, 2, 3, 4].map(v => `
-              <button class="choice${v === defaultRIR ? ' on' : ''}" data-action="entry-rir" data-value="${v}">${v === 4 ? '4+' : v}</button>
-            `).join('')}
-          </div>
-          <p class="muted tiny" id="rir-note">${esc(this.rirNote(defaultRIR))}</p>
-        </div>
-
-        <div class="card">
-          <h3>Note (optional)</h3>
-          <textarea id="entry-note" rows="2" placeholder="e.g. machine 3, felt the right side more"></textarea>
-        </div>
-
-        <button class="btn primary" data-action="entry-done">DONE — SET COMPLETE</button>
-        <button class="btn ghost" data-action="gym-back-to-exercise">Back</button>
       </div>`;
   },
 
   rirNote(value) {
     switch (value) {
-      case 0: return 'Nothing left — went to failure. Fine occasionally, not every set.';
-      case 1: return 'One more rep possible. This is a hard, productive set.';
-      case 2: return 'Two more possible. The sweet spot for most working sets.';
-      case 3: return 'Three more possible. Good for technique work and new movements.';
-      default: return 'Four or more left — treat this as a warm-up, or go heavier next set.';
+      case 0: return 'Nothing left — that was to failure. Fine now and then, not every set.';
+      case 1: return 'One more rep in you. A hard, productive set.';
+      case 2: return 'Two more. The sweet spot.';
+      case 3: return 'Three more. Right for technique work.';
+      default: return 'Four or more — treat it as a warm-up, or go heavier.';
     }
   },
 
+  /* Rest, and at the end of an exercise the one question that drives progression. */
   rest() {
     const s = Gym.state;
     const e = Gym.current();
@@ -1051,10 +1024,20 @@ const GymScreens = {
     const fraction = s.restTotal ? 1 - remaining / s.restTotal : 0;
     const radius = 92;
     const circumference = 2 * Math.PI * radius;
+    const ending = s.endOfExercise;
+    const isLast = s.exerciseIndex >= s.exercises.length - 1;
+
+    let verdict = null;
+    if (ending) {
+      const log = { exerciseID: e.exerciseID, displayName: e.displayName, sets: e.sets.filter(x => x.done) };
+      const prev = Store.lastPerformance(e.exerciseID, s.sessionID);
+      verdict = Progression.verdict(log, e.prescription, prev ? prev.log : null);
+    }
 
     return `
       <div class="pad center-stack">
-        <p class="eyebrow ${done ? 'accent' : 'muted'}">${done ? 'READY FOR SET ' + (s.setIndex + 1) + '?' : 'REST'}</p>
+        <p class="eyebrow ${done ? 'accent' : 'muted'}">${ending ? esc(e.displayName) + ' — done' : (done ? 'GO' : 'REST')}</p>
+
         <div class="timer">
           <svg viewBox="0 0 200 200">
             <circle cx="100" cy="100" r="${radius}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="13"/>
@@ -1066,73 +1049,34 @@ const GymScreens = {
           </svg>
           <div class="timer-text">
             <strong id="rest-remaining">${fmtDuration(remaining)}</strong>
-            <span id="rest-state">${Gym.restPausedNow() ? 'paused' : (done ? 'go' : 'remaining')}</span>
+            <span id="rest-state">${Gym.restPausedNow() ? 'paused' : (done ? 'go' : 'rest')}</span>
           </div>
         </div>
 
-        <p class="center"><strong>Next: Set ${s.setIndex + 1} of ${e.prescription.sets}</strong><br>
-          <span class="muted">${fmtWeight(e.workingWeight)} · ${repRange(e.prescription)} reps</span></p>
+        ${ending ? `
+          <p class="center"><strong class="${verdict.up ? 'accent' : (verdict.down ? 'warn' : '')}">${esc(verdict.headline)}</strong></p>
+          <div class="feel-row">
+            ${FEELINGS.map(f => `<button class="choice${App.pendingFeeling === f.id ? ' on' : ''}${f.id === 'pain' ? ' pain' : ''}"
+              data-action="pick-feeling" data-value="${f.id}">${esc(f.shortLabel || f.label)}</button>`).join('')}
+          </div>
+          <p class="muted tiny center" id="feel-hint">How did that feel? One tap, and it sets next time's weight.</p>
+        ` : `
+          <p class="center"><strong>Set ${s.setIndex + 1} of ${e.prescription.sets}</strong>
+            <span class="muted">· ${fmtWeight(e.workingWeight)} · ${repRange(e.prescription)}</span></p>
+        `}
 
         <div class="row gap">
           <button class="btn ghost" data-action="rest-add">+15s</button>
           <button class="btn ghost" data-action="rest-toggle">${Gym.restPausedNow() ? 'Resume' : 'Pause'}</button>
         </div>
-        <button class="btn primary" data-action="rest-skip">${done ? 'START NEXT SET' : 'SKIP REST'}</button>
+
+        ${ending
+          ? `<button class="btn primary" id="next-exercise" data-action="complete-exercise" ${App.pendingFeeling ? '' : 'disabled'}>
+               ${isLast ? 'FINISH LIFTING' : 'NEXT EXERCISE'}</button>`
+          : `<button class="btn primary" data-action="rest-skip">${done ? 'START SET ' + (s.setIndex + 1) : 'SKIP REST'}</button>`}
       </div>`;
   },
 
-  exerciseSummary() {
-    const s = Gym.state;
-    const e = Gym.current();
-    const log = { exerciseID: e.exerciseID, displayName: e.displayName, sets: e.sets.filter(x => x.done) };
-    const prev = Store.lastPerformance(e.exerciseID, s.sessionID);
-    const verdict = Progression.verdict(log, e.prescription, prev ? prev.log : null);
-    const isLast = s.exerciseIndex >= s.exercises.length - 1;
-
-    return `
-      <div class="pad">
-        <p class="eyebrow accent">EXERCISE COMPLETE</p>
-        <h1>${esc(e.displayName)}</h1>
-
-        <div class="card">
-          <h3>What you did</h3>
-          ${log.sets.map((set, i) => `
-            <div class="row space">
-              <span class="muted">Set ${i + 1}</span>
-              <span><strong>${set.weight > 0 ? fmtWeight(set.weight) + ' × ' + set.reps : set.reps + ' reps'}</strong>
-              ${set.rir !== null && set.rir !== undefined ? '<span class="pill pill-blue">RIR ' + set.rir + '</span>' : ''}</span>
-            </div>`).join('')}
-          ${prev ? `<hr><div class="row space"><span class="muted tiny">Last time</span>
-            <span class="muted small">${esc(Store.summaryLine(prev.log))}</span></div>` : ''}
-        </div>
-
-        <div class="card">
-          <h3>${verdict.up ? '↑' : (verdict.down ? '↓' : '=')} ${esc(verdict.headline)}</h3>
-          <p class="muted">${esc(verdict.detail)}</p>
-        </div>
-
-        <div class="card">
-          <h3>How did it feel?</h3>
-          <p class="muted small">This changes what gets recommended next time.</p>
-          <div class="stack" id="feeling-row">
-            ${FEELINGS.map(f => `
-              <button class="choice wide${f.id === 'pain' ? ' pain' : ''}" data-action="pick-feeling" data-value="${f.id}">${esc(f.label)}</button>
-            `).join('')}
-          </div>
-          <p class="warn small hidden" id="pain-note">Sharp or unusual pain is different from muscular effort. This exercise will stop being recommended and an alternative will be suggested. If it keeps hurting, get it looked at properly.</p>
-        </div>
-
-        <div class="card">
-          <h3>Note (optional)</h3>
-          <textarea id="exercise-note" rows="2" placeholder="Anything worth remembering"></textarea>
-        </div>
-
-        <button class="btn primary" id="complete-exercise" data-action="complete-exercise" disabled>
-          ${isLast ? 'COMPLETE EXERCISE — FINISH' : 'COMPLETE EXERCISE — NEXT'}
-        </button>
-        <p class="muted tiny center" id="pick-hint">Pick how it felt to continue.</p>
-      </div>`;
-  },
 
   finished() {
     const s = Gym.state;

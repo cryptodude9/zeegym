@@ -133,6 +133,7 @@ const App = {
   render() {
     Figures.stopAll();
     const name = this.view.name;
+    if (name === 'gym' && Gym.state && Gym.state.phase === 'exercise') this.primeSetEntry();
     const screen = this.screens[name];
     const body = screen ? screen.call(this, this.view.params) : '<div class="pad">Not found</div>';
     const showChrome = name !== 'gym' && name !== 'onboarding';
@@ -143,8 +144,6 @@ const App = {
       ${showChrome ? this.tabBar() : ''}`;
 
     Figures.mount(document.getElementById('app'));
-    if (name === 'gym' && Gym.state && Gym.state.phase === 'setEntry') this.primeSetEntry();
-    if (name === 'gym' && Gym.state && Gym.state.phase === 'exerciseSummary') this.pendingFeeling = null;
     this.afterRender();
   },
 
@@ -258,14 +257,14 @@ const App = {
         if (left <= 0) ring.setAttribute('stroke', ACCENT);
       }
       if (state) state.textContent = Gym.restPausedNow() ? 'paused' : (left <= 0 ? 'go' : 'remaining');
-      if (left <= 0) {
+      if (left <= 0 && !s.endOfExercise) {
         const eyebrow = document.querySelector('.center-stack .eyebrow');
         if (eyebrow && !eyebrow.classList.contains('accent')) {
           eyebrow.classList.add('accent');
           eyebrow.classList.remove('muted');
-          eyebrow.textContent = 'READY FOR SET ' + (s.setIndex + 1) + '?';
+          eyebrow.textContent = 'GO';
           const skip = document.querySelector('[data-action="rest-skip"]');
-          if (skip) skip.textContent = 'START NEXT SET';
+          if (skip) skip.textContent = 'START SET ' + (s.setIndex + 1);
         }
       }
     }
@@ -297,11 +296,15 @@ const App = {
     }
   },
 
-  primeSetEntry() {
+  /* Set the dials once per set, then leave them alone so taps are not undone. */
+  primeSetEntry(force) {
+    const s = Gym.state;
     const e = Gym.current();
     if (!e) return;
+    const token = e.uid + ':' + s.setIndex;
+    if (!force && this.entryFor === token) return;
+    this.entryFor = token;
     this.entry = {
-      weight: e.workingWeight,
       reps: e.prescription.repHigh,
       rir: parseInt(e.prescription.rirTarget, 10) || 2
     };
@@ -411,12 +414,48 @@ const App = {
         break;
       }
       case 'warmup-toggle': Gym.toggleWarmupItem(value); break;
+      case 'warmup-detail': {
+        const item = Gym.warmupItems().find(i => i.key === value);
+        if (!item) break;
+        const first = Gym.state.exercises[0];
+        const firstKit = first ? kitFor(first.exerciseID) : null;
+        const name = item.firstExercise && first
+          ? first.displayName + ' — ' + item.name.split('— ')[1] : item.name;
+        const where = item.firstExercise && firstKit
+          ? (firstKit.machine || firstKit.kit) + ' · ' + firstKit.zone
+          : [item.machine || item.kit, item.where].filter(Boolean).join(' · ');
+        this.modal(`
+          <div class="sheet-body">
+            <h2>${esc(name)}</h2>
+            ${where ? `<p class="muted small">${esc(where)}</p>` : ''}
+            <p>${esc(item.detail)}</p>
+            ${item.reps ? `<p class="muted small">${esc(item.reps)}</p>` : ''}
+            ${item.seconds ? `<button class="btn ghost" data-action="start-timer" data-value="${item.seconds}"
+               data-label="${esc(name)}">Start ${timerLabel(item.seconds)} timer</button>` : ''}
+            <button class="btn ghost" data-action="close-modal">Close</button>
+          </div>`);
+        break;
+      }
+      case 'warmup-info':
+        this.modal(`
+          <div class="sheet-body">
+            <h2>Why warm up</h2>
+            <p>Three parts, in this order: <strong>raise</strong> your temperature so the muscle is
+              pliable, <strong>mobilise</strong> the joints you are about to load, then
+              <strong>rehearse</strong> the first lift with light weight so the heavy sets are not the
+              first time your body sees the movement.</p>
+            <p class="muted small">Tap any line for the detail. Tap the time to run a countdown. Skipping it
+              now and then is survivable; skipping it always is how shoulders and lower backs get hurt.</p>
+            <button class="btn ghost" data-action="close-modal">Close</button>
+          </div>`);
+        break;
       case 'warmup-done': Gym.finishWarmup(false); break;
       case 'warmup-skip':
         this.confirmModal('Skip the warm-up? Cold muscles are the most common way people hurt themselves in a gym.',
                           'Skip it anyway', () => Gym.finishWarmup(true), true);
         break;
       case 'start-timer':
+        this.closeModal();
         Gym.startTimer('step', parseInt(value, 10), target.getAttribute('data-label') || 'Timer');
         break;
       case 'timer-toggle': Gym.toggleTimer(); break;
@@ -449,13 +488,16 @@ const App = {
       case 'end-early': this.endEarlySheet(); break;
       case 'end-early-reason': this.closeModal(); Gym.endEarly(value); break;
       case 'gym-close': this.setTab('home'); break;
-      case 'gym-weight': Gym.adjustWeight(delta); break;
+      case 'gym-weight':
+        Gym.adjustWeight(delta > 0 ? 1 : -1);
+        break;
       case 'gym-weight-type': {
         const e = Gym.current();
-        this.numberModal('Weight in kg', 'What is actually on the machine or bar.',
+        this.numberModal('Weight in kg', 'Use this if the machine you are on has a different stack.',
                          fmtNumber(e.workingWeight), v => Gym.setWeight(v));
         break;
       }
+      case 'exercise-info': this.exerciseInfoSheet(); break;
       case 'gym-reset-weight': Gym.resetWeight(); break;
       case 'gym-start-set': Gym.startSet(); break;
       case 'gym-skip-set': Gym.skipSet(); break;
@@ -467,13 +509,7 @@ const App = {
       case 'end-keep': Gym.abandon(true); this.closeModal(); this.setTab('home'); this.toast('Saved what you completed'); break;
       case 'end-discard': Gym.abandon(false); this.closeModal(); this.setTab('home'); break;
 
-      case 'entry-weight': {
-        this.entry.weight = Math.max(0, Math.round((this.entry.weight + delta) * 100) / 100);
-        const node = document.getElementById('entry-weight');
-        if (node) node.textContent = fmtNumber(this.entry.weight);
-        haptic(6);
-        break;
-      }
+
       case 'entry-reps': {
         this.entry.reps = Math.max(0, this.entry.reps + delta);
         const node = document.getElementById('entry-reps');
@@ -483,16 +519,14 @@ const App = {
       }
       case 'entry-rir': {
         this.entry.rir = parseInt(value, 10);
-        $$('#rir-row .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
-        const note = document.getElementById('rir-note');
-        if (note) note.textContent = GymScreens.rirNote(this.entry.rir);
+        $$('.rir-line .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
         haptic(6);
         break;
       }
       case 'entry-done': {
-        if (this.entry.reps <= 0) { this.toast('Enter the reps you completed'); break; }
-        const note = document.getElementById('entry-note');
-        Gym.completeSet(this.entry.weight, this.entry.reps, this.entry.rir, note ? note.value.trim() : '');
+        if (this.entry.reps <= 0) { this.toast('Set the reps first'); break; }
+        this.entryFor = null;
+        Gym.completeSet(Gym.current().workingWeight, this.entry.reps, this.entry.rir, '');
         break;
       }
 
@@ -502,21 +536,23 @@ const App = {
 
       case 'pick-feeling': {
         this.pendingFeeling = value;
-        $$('#feeling-row .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
-        const button = document.getElementById('complete-exercise');
+        $$('.feel-row .choice').forEach(b => b.classList.toggle('on', b.getAttribute('data-value') === value));
+        const button = document.getElementById('next-exercise');
         if (button) button.disabled = false;
-        const hint = document.getElementById('pick-hint');
-        if (hint) hint.classList.add('hidden');
-        const painNote = document.getElementById('pain-note');
-        if (painNote) painNote.classList.toggle('hidden', value !== 'pain');
+        const hint = document.getElementById('feel-hint');
+        if (hint) {
+          hint.textContent = value === 'pain'
+            ? 'Noted. This movement stops being recommended and you will get an alternative.'
+            : GymScreens.rirNote(this.entry.rir);
+        }
         haptic(6);
         break;
       }
       case 'complete-exercise': {
         if (!this.pendingFeeling) break;
-        const note = document.getElementById('exercise-note');
-        Gym.completeExercise(this.pendingFeeling, note ? note.value.trim() : '');
+        Gym.completeExercise(this.pendingFeeling, '');
         this.pendingFeeling = null;
+        this.entryFor = null;
         break;
       }
 
@@ -954,6 +990,60 @@ const App = {
     } catch (e) {
       this.toast('Could not turn the lock off');
     }
+  },
+
+  /* Everything that used to crowd the lifting screen. */
+  exerciseInfoSheet() {
+    const e = Gym.current();
+    if (!e) return;
+    const def = Store.exercise(e.exerciseID);
+    const tech = Store.technique(e.exerciseID);
+    const kit = kitFor(e.exerciseID);
+    const last = Store.lastPerformance(e.exerciseID, Gym.state.sessionID);
+
+    this.modal(`
+      <div class="sheet-body">
+        <h2>${esc(def.name)}</h2>
+
+        ${kit ? `<p class="muted small">${esc(kit.machine || 'No machine — ' + kit.kit)} · ${esc(kit.zone)}
+          ${kit.varies ? '<br><span class="warn">' + esc(kit.varies) + '</span>' : ''}</p>` : ''}
+
+        ${tech ? `<div class="card accent-card"><p><strong>${esc(tech.keyCue)}</strong></p></div>` : ''}
+
+        <div class="card">${muscleMapHTML(def)}</div>
+
+        <div class="card">
+          <h3>Today</h3>
+          <p>${e.prescription.sets} × ${repRange(e.prescription)} reps · ${e.prescription.restSeconds}s rest ·
+            leave ${esc(e.prescription.rirTarget)} in reserve</p>
+          <p class="muted small">${esc(e.recommendationReason)}</p>
+          ${last ? `<p class="muted small">Last time: ${esc(Store.summaryLine(last.log))}</p>` : ''}
+        </div>
+
+        ${tech ? `<div class="card">
+          <h3>Grip</h3><p>${esc(tech.grip)}</p>
+          <h3>Angles</h3><ul class="bullets">${tech.angles.map(a => `<li>${esc(a)}</li>`).join('')}</ul>
+          ${tech.footPosition ? `<h3>Feet</h3><p>${esc(tech.footPosition)}</p>` : ''}
+          ${tech.machineSetup ? `<h3>Set-up</h3><p>${esc(tech.machineSetup)}</p>` : ''}
+        </div>` : ''}
+
+        <div class="card">
+          <h3>Avoid</h3>
+          <ul class="bullets danger-bullets">${def.mistakes.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
+          <h3>Breathing</h3><p>${esc(def.breathing)}</p>
+        </div>
+
+        <div class="card">
+          <h3>If it is busy or too hard</h3>
+          <ul class="bullets">${def.alternatives.concat(def.easier).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
+        </div>
+
+        ${kit && kit.load === 'stack'
+          ? `<p class="muted tiny">Weights step through the stack in your club — 15 lb plates, 4.5 kg to 134 kg.
+             If this machine has a different stack, tap the weight and type the number.</p>` : ''}
+
+        <button class="btn ghost" data-action="close-modal">Close</button>
+      </div>`);
   },
 
   endEarlySheet() {
