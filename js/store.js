@@ -42,7 +42,8 @@ const Store = {
         preferredCardio: ['Incline treadmill walk', 'Treadmill run'],
         dailyActivityNote: 'Mostly sitting', stepGoal: 8000, waterGoalML: 3000,
         proteinGoalG: 140, calorieTargetEnabled: false, calorieTarget: 2300,
-        barWeightKg: null, onboardingComplete: false, schedule: DEFAULT_SCHEDULE
+        barWeightKg: null, onboardingComplete: false,
+        rotation: DEFAULT_ROTATION.slice(), weeklyTarget: DEFAULT_WEEKLY_TARGET, nextOverride: null
       },
       sessions: [], measurements: [], nutrition: {}, activity: {}, recovery: [],
       dismissed: [], feedback: {}, painFlags: [], active: null, seeded: false,
@@ -62,6 +63,24 @@ const Store = {
     if (s.profile && s.profile.massageDefault === undefined) s.profile.massageDefault = 'wellness';
     if (s.profile && s.profile.showWarmup === undefined) s.profile.showWarmup = true;
     if (s.profile && s.profile.pelvicHold === undefined) s.profile.pelvicHold = 5;
+    /* Fixed gym days are gone; the programme rotates instead. */
+    if (s.profile && !Array.isArray(s.profile.rotation)) s.profile.rotation = DEFAULT_ROTATION.slice();
+    if (s.profile && typeof s.profile.weeklyTarget !== 'number') s.profile.weeklyTarget = DEFAULT_WEEKLY_TARGET;
+    if (s.profile && s.profile.schedule) delete s.profile.schedule;
+
+    /* A session from an older build, or from a hand-edited backup, can be
+       missing a field the screens read. Fill it in rather than let a render
+       throw and leave him looking at a blank app. */
+    if (Array.isArray(s.sessions)) {
+      s.sessions.forEach(x => {
+        if (!x || typeof x !== 'object') return;
+        if (!Array.isArray(x.exercises)) x.exercises = [];
+        if (typeof x.title !== 'string') x.title = this.templateName(x.templateID) || 'Session';
+        if (!x.date) x.date = new Date().toISOString();
+        if (!x.id) x.id = 'r' + Math.random().toString(36).slice(2, 10);
+      });
+      s.sessions = s.sessions.filter(x => x && typeof x === 'object');
+    }
   },
 
   export() {
@@ -134,6 +153,8 @@ const Store = {
   addSession(session) {
     const i = this.state.sessions.findIndex(s => s.id === session.id);
     if (i >= 0) this.state.sessions[i] = session; else this.state.sessions.push(session);
+    /* A hand-picked next session only ever applies once. */
+    if (!session.historical) this.profile.nextOverride = null;
     this.save();
   },
 
@@ -217,23 +238,32 @@ const Store = {
     return this.personalRecords().find(r => r.exerciseID === exerciseID) || null;
   },
 
-  /* ---- schedule ---- */
+  /* ---- rhythm ----
+     There are no gym days any more. He trains three or four times a week on
+     whichever days suit him, and the app always serves the next session in the
+     rotation. Nothing can be "missed": a session is only not done yet. */
 
-  get schedule() { return this.profile.schedule || DEFAULT_SCHEDULE; },
-
-  setSchedule(slots) { this.profile.schedule = slots; this.save(); },
-
-  scheduledTemplate(date) {
-    const weekday = date.getDay();
-    for (const slot of this.schedule) {
-      if (slot.weekday === weekday || slot.alternateWeekday === weekday) {
-        return this.template(slot.templateID);
-      }
-    }
-    return null;
+  get rotation() {
+    const r = this.profile.rotation;
+    return Array.isArray(r) && r.length ? r : DEFAULT_ROTATION;
   },
 
-  todaysTemplate() { return this.scheduledTemplate(new Date()); },
+  setRotation(ids) { this.profile.rotation = ids.slice(); this.save(); },
+
+  get weeklyTarget() {
+    const n = this.profile.weeklyTarget;
+    return typeof n === 'number' && n > 0 ? n : DEFAULT_WEEKLY_TARGET;
+  },
+
+  setWeeklyTarget(n) { this.profile.weeklyTarget = n; this.save(); },
+
+  /* Picks the next session by hand, for one visit only. */
+  setNextTemplate(id) { this.profile.nextOverride = id; this.save(); },
+
+  templateName(id) {
+    const t = this.template(id);
+    return t ? t.name : id;
+  },
 
   sessionLoggedOn(date) {
     return this.completedSessions().find(s => sameDay(new Date(s.date), date)) || null;
@@ -241,17 +271,55 @@ const Store = {
 
   trainedToday() { return !!this.sessionLoggedOn(new Date()); },
 
-  nextScheduled() {
-    for (let offset = 0; offset < 14; offset++) {
-      const day = new Date();
-      day.setDate(day.getDate() + offset);
-      if (offset === 0 && this.trainedToday()) continue;
-      const template = this.scheduledTemplate(day);
-      if (!template) continue;
-      if (this.sessionLoggedOn(day)) continue;
-      return { date: day, template };
+  lastCompleted() {
+    const done = this.completedSessions()
+      .slice()
+      .sort((a, b) => new Date(a.date) - new Date(b.date));
+    return done.length ? done[done.length - 1] : null;
+  },
+
+  /* The next session is the one after the last he actually did. Derived from
+     history, so there is no counter that can drift out of step. */
+  nextTemplate() {
+    const rotation = this.rotation;
+    const forced = this.profile.nextOverride;
+    if (forced && rotation.indexOf(forced) !== -1) return this.template(forced);
+    const last = this.lastCompleted();
+    const at = last ? rotation.indexOf(last.templateID) : -1;
+    return this.template(rotation[(at + 1) % rotation.length]) || this.template(rotation[0]);
+  },
+
+  regionsOf(templateID) { return TEMPLATE_REGIONS[templateID] || ['upper', 'lower']; },
+
+  sharesMuscles(a, b) {
+    const left = this.regionsOf(a);
+    return this.regionsOf(b).some(r => left.indexOf(r) !== -1);
+  },
+
+  daysAgo(n) {
+    const d = new Date();
+    d.setDate(d.getDate() - n);
+    return d;
+  },
+
+  /* What to put in front of him when he opens the app. Training on consecutive
+     days is fine for opposite halves of the body and a bad idea for the same
+     one, so the rotation bends around yesterday rather than marching past it. */
+  todaysAdvice() {
+    const next = this.nextTemplate();
+    if (this.trainedToday()) return { state: 'doneToday', template: next };
+
+    const yesterday = this.sessionLoggedOn(this.daysAgo(1));
+    if (yesterday && this.sessionLoggedOn(this.daysAgo(2))) {
+      return { state: 'twoInARow', template: next, lastName: this.templateName(yesterday.templateID) };
     }
-    return null;
+    if (yesterday && this.sharesMuscles(next.id, yesterday.templateID)) {
+      const freeID = this.rotation.find(id => !this.sharesMuscles(id, yesterday.templateID));
+      return { state: 'overlap', template: next,
+               lastName: this.templateName(yesterday.templateID),
+               alternate: freeID ? this.template(freeID) : null };
+    }
+    return { state: 'ready', template: next };
   },
 
   weekStart() {
@@ -262,36 +330,16 @@ const Store = {
     return d;
   },
 
-  weeklyPlan() {
+  /* The sessions he actually did this week, oldest first. */
+  thisWeek() {
     const start = this.weekStart();
-    const order = w => (w === 0 ? 7 : w);
-    return [...this.schedule]
-      .sort((a, b) => order(a.weekday) - order(b.weekday))
-      .map(slot => {
-        const template = this.template(slot.templateID);
-        if (!template) return null;
-        let done = false;
-        for (let offset = 0; offset < 7; offset++) {
-          const day = new Date(start);
-          day.setDate(day.getDate() + offset);
-          const weekday = day.getDay();
-          if (weekday === slot.weekday || weekday === slot.alternateWeekday) {
-            const logged = this.sessionLoggedOn(day);
-            if (logged && logged.templateID === slot.templateID) done = true;
-          }
-        }
-        let label = SHORT_DAYS[slot.weekday];
-        if (slot.alternateWeekday !== null && slot.alternateWeekday !== undefined) {
-          label += ' / ' + SHORT_DAYS[slot.alternateWeekday];
-        }
-        return { template, done, day: label, slot };
-      })
-      .filter(Boolean);
+    return this.completedSessions()
+      .filter(s => new Date(s.date) >= start)
+      .sort((a, b) => new Date(a.date) - new Date(b.date));
   },
 
   weeklyCompletion() {
-    const plan = this.weeklyPlan();
-    return { done: plan.filter(p => p.done).length, total: plan.length };
+    return { done: this.thisWeek().length, total: this.weeklyTarget };
   },
 
   cardioLogs() {
@@ -754,25 +802,32 @@ const Coach = {
 
   schedule() {
     const out = [];
-    const plan = Store.weeklyPlan();
-    const order = w => (w === 0 ? 7 : w);
-    const today = order(new Date().getDay());
+    const done = Store.thisWeek().length;
+    const target = Store.weeklyTarget;
+    const advice = Store.todaysAdvice();
 
-    const missed = plan.filter(p => {
-      const days = [p.slot.weekday, p.slot.alternateWeekday].filter(d => d !== null && d !== undefined);
-      const latest = Math.max(...days.map(order));
-      return !p.done && today > latest;
-    });
-
-    if (missed.length) {
-      out.push({ id: 'missed', tone: 'attention', icon: '!',
-                 title: missed[0].template.name + ' was missed',
-                 message: this.rescheduleAdvice() });
+    if (advice.state === 'twoInARow') {
+      out.push({ id: 'two_in_a_row', tone: 'attention', icon: '\u263e', title: 'Two sessions back to back',
+                 message: 'You trained yesterday and the day before. A rest day now does more for the result than a third session would \u2014 muscle is built while you recover, not while you lift. A walk or the mobility routine is the better use of today.' });
+    } else if (advice.state === 'overlap') {
+      const alt = advice.alternate;
+      out.push({ id: 'overlap', tone: 'info', icon: '\u21bb',
+                 title: 'You trained ' + advice.lastName.toLowerCase() + ' yesterday',
+                 message: advice.template.name + ' works some of the same muscles, and they have not recovered yet.' +
+                   (alt ? ' ' + alt.name + ' is the better session today; the rotation picks up where it left off straight afterwards.'
+                        : ' Today is better spent resting.') });
     }
 
-    if (plan.length && plan.every(p => p.done)) {
-      out.push({ id: 'week_complete', tone: 'positive', icon: '✓', title: 'Week complete',
-                 message: 'All three sessions done. That consistency is what actually drives the results you are after — not any single workout.' });
+    if (done >= target) {
+      out.push({ id: 'week_complete', tone: 'positive', icon: '\u2713', title: 'Weekly target met',
+                 message: done + ' session' + (done === 1 ? '' : 's') + ' this week. Turning up week after week is what drives the result you are after, not any single workout. Anything beyond this is a bonus, never a debt.' });
+    } else if (done === 0) {
+      const gap = Store.daysSinceLastWorkout();
+      if (gap === null || gap >= 3) {
+        out.push({ id: 'week_open', tone: 'info', icon: '\u2691', title: 'Nothing logged this week yet',
+                   message: 'No fixed days to catch up on \u2014 ' + Store.nextTemplate().name.toLowerCase() +
+                     ' is waiting whenever you next get in, and ' + target + ' sessions across the week is the target.' });
+      }
     }
 
     DATA.templates.forEach(t => {
@@ -782,7 +837,7 @@ const Coach = {
       const why = cut.reason === 'gymClosing' ? 'the gym closed early'
         : (cut.reason === 'outOfTime' ? 'you ran out of time'
         : (cut.reason === 'injury' ? 'something hurt' : 'you stopped early'));
-      out.push({ id: 'owed_' + t.id, tone: 'info', icon: '↩',
+      out.push({ id: 'owed_' + t.id, tone: 'info', icon: '\u21a9',
                  title: t.name + ': ' + missed.length + ' exercise' + (missed.length === 1 ? '' : 's') + ' owed',
                  message: 'Last time ' + why + '. ' + missed.map(id => Store.exerciseName(id)).join(', ') +
                    ' will be waiting at the start of your next ' + t.name.toLowerCase() +
@@ -791,30 +846,10 @@ const Coach = {
 
     const gap = Store.daysSinceLastWorkout();
     if (gap !== null && gap >= 10) {
-      out.push({ id: 'long_gap', tone: 'info', icon: '↻', title: gap + ' days since your last session',
-                 message: 'Nothing is lost — strength comes back far faster than it was built. Your first session back will be recommended 10–15% lighter, so just turn up and move.' });
+      out.push({ id: 'long_gap', tone: 'info', icon: '\u21bb', title: gap + ' days since your last session',
+                 message: 'Nothing is lost \u2014 strength comes back far faster than it was built. Your first session back will be recommended 10\u201315% lighter, so just turn up and move.' });
     }
     return out;
-  },
-
-  rescheduleAdvice() {
-    for (let offset = 0; offset < 6; offset++) {
-      const day = new Date();
-      day.setDate(day.getDate() + offset);
-      if (Store.sessionLoggedOn(day)) continue;
-      let adjacent = false;
-      [-1, 1].forEach(delta => {
-        const n = new Date(day);
-        n.setDate(n.getDate() + delta);
-        if (Store.sessionLoggedOn(n)) adjacent = true;
-        if (offset > 0 && Store.scheduledTemplate(n) && !Store.sessionLoggedOn(n)) adjacent = true;
-      });
-      if (!adjacent) {
-        return 'Do it on ' + LONG_DAYS[day.getDay()] +
-          ' instead. That keeps a rest day either side, so you are not training hard twice in a row. Nothing else needs moving, and a missed session is not a failure — it is one week in a long run.';
-      }
-    }
-    return 'Your week is tight, so rather than squeezing it in next to another session, skip it and pick the programme up as normal. Two good sessions beat three rushed ones.';
   },
 
   recovery() {

@@ -377,6 +377,102 @@ check('leaving the screen stops the timer', () => {
   if (api.PelvicTrainer.state) throw new Error('trainer left running');
 });
 
+console.log('— rotation (no fixed gym days) —');
+const sessionBackup = () => ({ list: Store.state.sessions.slice(), over: Store.profile.nextOverride });
+const sessionRestore = b => { Store.state.sessions = b.list; Store.profile.nextOverride = b.over; };
+const onlySeeded = () => Store.state.sessions.filter(s => s.historical);
+const daysBack = n => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString(); };
+
+check('cycle runs upper → lower → full → upper', () => {
+  const b = sessionBackup();
+  Store.state.sessions = onlySeeded();
+  Store.profile.nextOverride = null;
+  const seen = [];
+  for (let i = 0; i < 4; i++) {
+    const t = Store.nextTemplate();
+    seen.push(t.id);
+    Store.state.sessions.push({ id: 'rot' + i, date: daysBack(20 - i), templateID: t.id, entries: [] });
+  }
+  sessionRestore(b);
+  if (seen.join(',') !== 'upper,lower,full,upper') throw new Error(seen.join(','));
+});
+
+check('any weekday works — the cycle ignores the calendar', () => {
+  const b = sessionBackup();
+  Store.profile.nextOverride = null;
+  /* Three sessions on three consecutive Sundays: still upper, then lower, then full. */
+  Store.state.sessions = onlySeeded();
+  const first = Store.nextTemplate().id;
+  Store.state.sessions.push({ id: 'sun1', date: daysBack(14), templateID: first, entries: [] });
+  const second = Store.nextTemplate().id;
+  sessionRestore(b);
+  if (first !== 'upper' || second !== 'lower') throw new Error(first + ' then ' + second);
+});
+
+check('lower yesterday holds full back and brings upper forward', () => {
+  const b = sessionBackup();
+  Store.profile.nextOverride = null;
+  Store.state.sessions = onlySeeded()
+    .concat([{ id: 'y1', date: daysBack(1), templateID: 'lower', entries: [] }]);
+  const a = Store.todaysAdvice();
+  sessionRestore(b);
+  if (a.state !== 'overlap') throw new Error('state ' + a.state);
+  if (a.template.id !== 'full') throw new Error('next ' + a.template.id);
+  if (!a.alternate || a.alternate.id !== 'upper') throw new Error('alternate ' + (a.alternate || {}).id);
+});
+
+check('upper yesterday leaves lower alone — no overlap', () => {
+  const b = sessionBackup();
+  Store.profile.nextOverride = null;
+  Store.state.sessions = onlySeeded()
+    .concat([{ id: 'y2', date: daysBack(1), templateID: 'upper', entries: [] }]);
+  const a = Store.todaysAdvice();
+  sessionRestore(b);
+  if (a.state !== 'ready') throw new Error('state ' + a.state);
+  if (a.template.id !== 'lower') throw new Error('next ' + a.template.id);
+});
+
+check('two days running suggests a rest day', () => {
+  const b = sessionBackup();
+  Store.profile.nextOverride = null;
+  Store.state.sessions = onlySeeded().concat([
+    { id: 'd2', date: daysBack(2), templateID: 'upper', entries: [] },
+    { id: 'd1', date: daysBack(1), templateID: 'lower', entries: [] }
+  ]);
+  const a = Store.todaysAdvice();
+  const insights = Coach.schedule().map(i => i.id);
+  sessionRestore(b);
+  if (a.state !== 'twoInARow') throw new Error('state ' + a.state);
+  if (insights.indexOf('two_in_a_row') === -1) throw new Error('no coach note: ' + insights.join(','));
+});
+
+check('nothing is ever reported as missed', () => {
+  const b = sessionBackup();
+  Store.state.sessions = onlySeeded();
+  const ids = Coach.schedule().map(i => i.id).concat(Coach.insights().map(i => i.id));
+  sessionRestore(b);
+  if (ids.indexOf('missed') !== -1) throw new Error('a session was called missed');
+});
+
+check('weekly target sets the goal, not the number of weekdays', () => {
+  const was = Store.weeklyTarget;
+  Store.setWeeklyTarget(4);
+  if (Store.weeklyCompletion().total !== 4) throw new Error('total ' + Store.weeklyCompletion().total);
+  Store.setWeeklyTarget(was);
+});
+
+check('a hand-picked next session applies once, then the cycle resumes', () => {
+  const b = sessionBackup();
+  Store.state.sessions = onlySeeded();
+  Store.setNextTemplate('full');
+  if (Store.nextTemplate().id !== 'full') throw new Error('override ignored');
+  Store.addSession({ id: 'ov1', date: daysBack(0), templateID: 'full', entries: [] });
+  if (Store.profile.nextOverride) throw new Error('override stuck');
+  if (Store.nextTemplate().id !== 'upper') throw new Error('after full: ' + Store.nextTemplate().id);
+  sessionRestore(b);
+  Store.save();
+});
+
 console.log('— security —');
 const asyncChecks = [];
 asyncChecks.push(['app lock encrypts, unlocks and turns off', async () => {

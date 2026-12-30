@@ -684,18 +684,18 @@ const App = {
                           () => { Store.deleteSession(id); this.back(); }, true);
         break;
 
-      case 'schedule-day': {
-        const slotIndex = parseInt(target.getAttribute('data-slot'), 10);
-        const which = target.getAttribute('data-which');
-        const weekday = parseInt(value, 10);
-        const schedule = Store.schedule.map(s => Object.assign({}, s));
-        if (which === 'main') schedule[slotIndex].weekday = weekday;
-        else schedule[slotIndex].alternateWeekday = isNaN(weekday) ? null : weekday;
-        Store.setSchedule(schedule);
+      case 'weekly-target':
+        Store.setWeeklyTarget(parseInt(el.dataset.value, 10));
+        haptic();
         this.render();
         break;
-      }
-      case 'schedule-reset': Store.setSchedule(DEFAULT_SCHEDULE.map(s => Object.assign({}, s))); this.render(); break;
+
+      case 'rotation-start':
+        Store.setNextTemplate(el.dataset.value);
+        haptic();
+        this.render();
+        break;
+
 
       case 'export': this.exportBackup(); break;
       case 'copy-backup': {

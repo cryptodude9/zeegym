@@ -35,6 +35,7 @@ App.screens.home = function () {
   const insights = Coach.insights().slice(0, 3);
   const questions = Store.openQuestions();
   const weekChange = Store.weeklyWeightChange();
+  const week = Store.thisWeek();
 
   let startCard;
   if (Gym.canResume()) {
@@ -48,34 +49,45 @@ App.screens.home = function () {
         <button class="btn warn-btn" data-action="resume-workout">RESUME WORKOUT</button>
       </div>`;
   } else {
-    const today = Store.todaysTemplate();
-    if (today && !Store.trainedToday()) {
-      startCard = `
-        <div class="card">
-          <span class="pill pill-accent">Today</span>
-          <h2>${esc(today.name)}</h2>
-          <p class="muted">${esc(today.subtitle)}</p>
-          <p class="muted tiny">${today.prescriptions.length} exercises · ${today.prescriptions.reduce((n, p) => n + p.sets, 0)} sets</p>
-          <button class="btn primary" data-action="start-workout" data-id="${today.id}">START MY WORKOUT</button>
-        </div>`;
-    } else if (Store.trainedToday()) {
-      const next = Store.nextScheduled();
+    const advice = Store.todaysAdvice();
+    const t = advice.template;
+    const sets = x => x.prescriptions.reduce((n, p) => n + p.sets, 0);
+    if (advice.state === 'doneToday') {
       startCard = `
         <div class="card">
           <span class="pill pill-accent">Done today</span>
           <h2>Session complete</h2>
-          ${next ? `<p class="muted">Next: ${esc(next.template.name)} on ${LONG_DAYS[next.date.getDay()]}</p>` : ''}
-          ${next ? `<button class="btn ghost" data-action="start-workout" data-id="${next.template.id}">Train again anyway</button>` : ''}
+          <p class="muted">Next up: ${esc(t.name)}, whenever you are next in.</p>
+          <button class="btn ghost" data-action="start-workout" data-id="${t.id}">Train again anyway</button>
         </div>`;
-    } else {
-      const next = Store.nextScheduled();
+    } else if (advice.state === 'twoInARow') {
       startCard = `
         <div class="card">
-          <span class="pill pill-blue">Rest day</span>
-          <h2>No session scheduled</h2>
-          ${next ? `<p class="muted">Next: ${esc(next.template.name)}, ${LONG_DAYS[next.date.getDay()]}</p>` : ''}
-          <p class="muted tiny">Rest is when the work pays off. A walk or a mobility routine is ideal today.</p>
-          ${next ? `<button class="btn ghost" data-action="start-workout" data-id="${next.template.id}">START ${esc(next.template.name.toUpperCase())} NOW</button>` : ''}
+          <span class="pill pill-blue">Rest suggested</span>
+          <h2>Two days in a row</h2>
+          <p class="muted">You have trained two days running. A rest day now is worth more than a third session.</p>
+          <p class="muted tiny">${esc(t.name)} is next whenever you are ready.</p>
+          <button class="btn ghost" data-action="start-workout" data-id="${t.id}">Train anyway</button>
+        </div>`;
+    } else if (advice.state === 'overlap' && advice.alternate) {
+      const alt = advice.alternate;
+      startCard = `
+        <div class="card">
+          <span class="pill pill-accent">Next up</span>
+          <h2>${esc(alt.name)}</h2>
+          <p class="muted">${esc(alt.subtitle)}</p>
+          <p class="muted tiny">Brought forward — you trained ${esc(advice.lastName.toLowerCase())} yesterday.</p>
+          <button class="btn primary" data-action="start-workout" data-id="${alt.id}">START MY WORKOUT</button>
+          <button class="link" data-action="start-workout" data-id="${t.id}">Do ${esc(t.name)} instead</button>
+        </div>`;
+    } else {
+      startCard = `
+        <div class="card">
+          <span class="pill pill-accent">Next up</span>
+          <h2>${esc(t.name)}</h2>
+          <p class="muted">${esc(t.subtitle)}</p>
+          <p class="muted tiny">${t.prescriptions.length} exercises · ${sets(t)} sets</p>
+          <button class="btn primary" data-action="start-workout" data-id="${t.id}">START MY WORKOUT</button>
         </div>`;
     }
   }
@@ -105,12 +117,13 @@ App.screens.home = function () {
       <div class="card">
         <div class="row space"><h3>This week</h3><strong class="accent">${completion.done}/${completion.total}</strong></div>
         <div class="bar"><span style="width:${completion.total ? completion.done / completion.total * 100 : 0}%"></span></div>
-        ${Store.weeklyPlan().map(p => `
+        ${week.length ? week.map(s => `
           <div class="row space">
-            <span>${p.done ? '✓' : '○'} ${esc(p.template.name)}</span>
-            <span class="muted small">${p.day}</span>
-          </div>`).join('')}
-        ${Store.cardioMinutesThisWeek() ? `<hr><p class="muted small">🚶 ${Store.cardioMinutesThisWeek()} min cardio logged</p>` : ''}
+            <span>✓ ${esc(Store.templateName(s.templateID))}</span>
+            <span class="muted small">${SHORT_DAYS[new Date(s.date).getDay()]}</span>
+          </div>`).join('') : `<p class="muted small">Nothing logged yet this week. Any days you like — the programme rotates.</p>`}
+        <hr><p class="muted small">Next up: ${esc(Store.nextTemplate().name)}</p>
+        ${Store.cardioMinutesThisWeek() ? `<p class="muted small">🚶 ${Store.cardioMinutesThisWeek()} min cardio logged</p>` : ''}
       </div>
 
       ${insights.length ? `<div class="card">
@@ -171,15 +184,21 @@ App.screens.workout = function () {
   return `
     <div class="pad">
       <div class="card">
-        <div class="row space"><h3>Weekly schedule</h3>
-          <button class="link accent" data-action="nav" data-screen="schedule" data-title="Gym days">Edit</button></div>
-        <p class="muted small">Three sessions, a rest day between each.</p>
-        ${Store.weeklyPlan().map(p => `
+        <div class="row space"><h3>Your rotation</h3>
+          <button class="link accent" data-action="nav" data-screen="schedule" data-title="Training rhythm">Edit</button></div>
+        <p class="muted small">${Store.weeklyTarget} sessions a week, on any days that suit you.
+          Each visit picks up the next one in the cycle.</p>
+        ${Store.rotation.map(id => {
+          const t = Store.template(id);
+          if (!t) return '';
+          const now = Store.nextTemplate().id === id;
+          return `
           <div class="row space">
-            <div class="grow"><strong>${p.done ? '✓ ' : '○ '}${esc(p.template.name)}</strong>
-              <span class="muted tiny">${esc(p.template.subtitle)}</span></div>
-            <span class="muted small">${p.day}</span>
-          </div>`).join('')}
+            <div class="grow"><strong>${now ? '→ ' : ''}${esc(t.name)}</strong>
+              <span class="muted tiny">${esc(t.subtitle)}</span></div>
+            ${now ? '<span class="muted small accent">next</span>' : ''}
+          </div>`;
+        }).join('')}
       </div>
 
       <div class="card">
@@ -379,28 +398,54 @@ App.screens.session = function (params) {
 };
 
 App.screens.schedule = function () {
-  const days = [1, 2, 3, 4, 5, 6, 0];
+  const next = Store.nextTemplate();
   return `
     <div class="pad">
-      <p class="muted">Change your gym days whenever you need to. Keep at least one rest day between sessions —
-        that gap is part of the programme, not a gap in it.</p>
-      ${Store.schedule.map((slot, index) => `
-        <div class="card">
-          <strong>${esc((Store.template(slot.templateID) || {}).name || slot.templateID)}</strong>
-          <p class="label-key">MAIN DAY</p>
-          <div class="choice-row scroll">
-            ${days.map(d => `<button class="choice${slot.weekday === d ? ' on' : ''}"
-              data-action="schedule-day" data-slot="${index}" data-which="main" data-value="${d}">${SHORT_DAYS[d]}</button>`).join('')}
-          </div>
-          <p class="label-key">ALTERNATIVE DAY</p>
-          <div class="choice-row scroll">
-            <button class="choice${slot.alternateWeekday === null || slot.alternateWeekday === undefined ? ' on blue' : ''}"
-              data-action="schedule-day" data-slot="${index}" data-which="alt" data-value="">None</button>
-            ${days.map(d => `<button class="choice${slot.alternateWeekday === d ? ' on blue' : ''}"
-              data-action="schedule-day" data-slot="${index}" data-which="alt" data-value="${d}">${SHORT_DAYS[d]}</button>`).join('')}
-          </div>
-        </div>`).join('')}
-      <button class="btn ghost" data-action="schedule-reset">Reset to the recommended schedule</button>
+      <p class="muted">No fixed gym days. Go whichever days suit you and the app serves the next
+        session in the rotation, so the balance between upper, lower and full body stays right
+        however the week falls.</p>
+
+      <div class="card">
+        <h3>Sessions a week</h3>
+        <div class="choice-row">
+          ${[2, 3, 4, 5].map(n => `<button class="choice${Store.weeklyTarget === n ? ' on' : ''}"
+            data-action="weekly-target" data-value="${n}">${n}</button>`).join('')}
+        </div>
+        <p class="muted small">A target, not a rule. Three is enough for what you are after; four
+          moves things along a little faster if the week allows it. Five only works if you are
+          sleeping and eating well, and two still holds what you have built.</p>
+      </div>
+
+      <div class="card">
+        <h3>The cycle</h3>
+        ${Store.rotation.map((id, i) => {
+          const t = Store.template(id);
+          if (!t) return '';
+          return `
+          <div class="row space">
+            <div class="grow"><strong>${i + 1}. ${esc(t.name)}</strong>
+              <span class="muted tiny">${esc(t.subtitle)}</span></div>
+            ${next.id === id ? '<span class="muted small accent">next</span>' : ''}
+          </div>`;
+        }).join('')}
+        <hr>
+        <p class="muted small">It repeats. Train three times a week and each muscle group gets worked
+          about twice; four times and a little more. Training two days running is fine when the
+          halves differ — upper after lower — and the app moves the cycle around for you when
+          they do not.</p>
+      </div>
+
+      <div class="card">
+        <h3>Start the cycle at</h3>
+        <p class="muted small">Only if the app has lost track, or you did a session somewhere else.</p>
+        <div class="choice-row">
+          ${Store.rotation.map(id => {
+            const t = Store.template(id);
+            return t ? `<button class="choice${next.id === id ? ' on' : ''}"
+              data-action="rotation-start" data-value="${id}">${esc(t.name)}</button>` : '';
+          }).join('')}
+        </div>
+      </div>
     </div>`;
 };
 

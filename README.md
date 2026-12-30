@@ -63,10 +63,16 @@ Same as you did for `sproochentest`.
 Everything done is kept, the untouched exercises are recorded as owed, and they come back at the
 start of your next session of that type — where a shorter session will not drop them.
 
-**Home** · today's session, weekly completion, weight, steps, water, protein, coaching notes,
-anything owed from a cut-short session.
-**Workout** · schedule (editable, Friday/Sunday interchangeable), the three sessions with machine
-names, the exercise library, history.
+**No fixed gym days.** Go three or four times a week, whichever days suit you. The programme is a
+rotation — Upper, Lower, Full — and each visit picks up the next one in the cycle, so the balance
+between them stays right however the week falls. Nothing is ever "missed": a session is only not
+done yet. If you trained yesterday, the app brings forward whichever session does not work the
+same muscles again, and after two days running it suggests a rest day instead.
+
+**Home** · the next session in the rotation, sessions done this week against your target, weight,
+steps, water, protein, coaching notes, anything owed from a cut-short session.
+**Workout** · the rotation and where you are in it, sessions per week, the three sessions with
+machine names, the exercise library, history.
 **Progress** · weight chart with a 7-day trend, measurements, strength per exercise, personal
 records, progress photos with before/after, monthly totals.
 **Activity** · steps, cardio log, massage-chair log, six mobility routines, and a guided

@@ -21,11 +21,15 @@ const BALANCE_MUSCLES = ['chest','back','shoulders','rearDelts','biceps','tricep
                          'quads','hamstrings','glutes','calves','core'];
 
 /* ---- Default schedule: Tue upper, Thu lower, Fri or Sun full body ---- */
-const DEFAULT_SCHEDULE = [
-  { weekday: 2, templateID: 'upper', alternateWeekday: null },
-  { weekday: 4, templateID: 'lower', alternateWeekday: null },
-  { weekday: 5, templateID: 'full',  alternateWeekday: 0 }
-];
+/* No fixed gym days. The programme is a rotation: whichever day he turns up,
+   he does the next session in the cycle. Three sessions a week gives each
+   muscle group roughly two sessions; four rotates faster and gives a little
+   more. Either way the balance between upper, lower and full stays right. */
+const DEFAULT_ROTATION = ['upper', 'lower', 'full'];
+const DEFAULT_WEEKLY_TARGET = 3;
+
+/* Which half of the body a session taxes, for the back-to-back check. */
+const TEMPLATE_REGIONS = { upper: ['upper'], lower: ['lower'], full: ['upper', 'lower'] };
 
 /* ---- Conservative first-time loads for a 77 kg lifter returning to training ---- */
 const FIRST_TIME_WEIGHTS = {
