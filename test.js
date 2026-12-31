@@ -296,6 +296,121 @@ check('progression reacts to the logged session', () => {
   if (!rec.reason.includes('top of the range')) throw new Error('expected an increase: ' + rec.reason);
 });
 
+console.log('— going back and extending —');
+
+check('back from the rest screen undoes the set just logged', () => {
+  Gym.build(Store.template('upper'));
+  Gym.begin();
+  Gym.finishWarmup(true);
+  Gym.completeSet(20, 10, 2, '');
+  if (Gym.state.phase !== 'resting') throw new Error('phase ' + Gym.state.phase);
+  Gym.goBack();
+  if (Gym.state.phase !== 'exercise') throw new Error('phase after back: ' + Gym.state.phase);
+  if (Gym.state.setIndex !== 0) throw new Error('setIndex ' + Gym.state.setIndex);
+  if (Gym.current().sets[0].done) throw new Error('set still marked done');
+});
+
+check('back on the first set of exercise two returns to exercise one', () => {
+  Gym.build(Store.template('upper'));
+  Gym.begin();
+  Gym.finishWarmup(true);
+  const first = Gym.current().prescription.sets;
+  for (let i = 0; i < first; i++) { Gym.completeSet(20, 10, 2, ''); Gym.endRest(); }
+  Gym.completeExercise('comfortable', '');
+  if (Gym.state.exerciseIndex !== 1) throw new Error('did not advance: ' + Gym.state.exerciseIndex);
+  Gym.goBack();
+  if (Gym.state.exerciseIndex !== 0) throw new Error('back landed on ' + Gym.state.exerciseIndex);
+  if (Gym.state.phase !== 'exercise') throw new Error('phase ' + Gym.state.phase);
+  const e = Gym.current();
+  if (e.completed) throw new Error('exercise still marked complete');
+  if (e.sets[Gym.state.setIndex].done) throw new Error('set still marked done');
+});
+
+check('back on the very first set returns to the warm-up', () => {
+  Gym.build(Store.template('upper'));
+  Gym.begin();
+  Gym.finishWarmup(true);
+  Gym.goBack();
+  if (Gym.state.phase !== 'warmup') throw new Error('phase ' + Gym.state.phase);
+  Gym.goBack();
+  if (Gym.state.phase !== 'overview') throw new Error('phase ' + Gym.state.phase);
+});
+
+check('back from the finishing screen reopens the last exercise', () => {
+  Gym.build(Store.template('upper'), { budget: 30 });
+  Gym.begin();
+  Gym.finishWarmup(true);
+  Gym.completeSet(20, 10, 2, '');
+  Gym.endRest();
+  Gym.endEarly('outOfTime');
+  if (Gym.state.phase !== 'wrapup') throw new Error('phase ' + Gym.state.phase);
+  Gym.goBack();
+  if (Gym.state.phase !== 'exercise') throw new Error('phase after back: ' + Gym.state.phase);
+  if (Gym.state.finishedAt) throw new Error('still marked finished');
+  if (Gym.current().sets[Gym.state.setIndex].done) throw new Error('set still marked done');
+});
+
+check('there is no back button before the session starts', () => {
+  Gym.build(Store.template('upper'));
+  if (Gym.canGoBack()) throw new Error('offered back on the overview');
+  if (Gym.goBack()) throw new Error('went back from the overview');
+});
+
+check('a dropped exercise can be added back and the session continues', () => {
+  Gym.build(Store.template('upper'), { budget: 30 });
+  Gym.begin();
+  Gym.finishWarmup(true);
+  const dropped = Gym.droppedList().filter(d => d.exerciseID);
+  if (!dropped.length) throw new Error('nothing was dropped to add back');
+  const id = dropped[0].exerciseID;
+  const before = Gym.state.exercises.length;
+  Gym.state.phase = 'wrapup';
+  if (!Gym.addBackExercise(id)) throw new Error('add back refused');
+  if (Gym.state.exercises.length !== before + 1) throw new Error('not added');
+  if (Gym.state.phase !== 'exercise') throw new Error('phase ' + Gym.state.phase);
+  if (Gym.current().exerciseID !== id) throw new Error('not pointed at it');
+  if (Gym.state.finishedAt) throw new Error('still marked finished');
+  if (Gym.droppedList().some(d => d.exerciseID === id)) throw new Error('still listed as dropped');
+});
+
+check('adding back an exercise keeps everything already logged', () => {
+  Gym.build(Store.template('upper'), { budget: 30 });
+  Gym.begin();
+  Gym.finishWarmup(true);
+  Gym.completeSet(22.5, 9, 2, '');
+  Gym.endRest();
+  const logged = Gym.state.exercises[0].sets.filter(x => x.done).length;
+  Gym.state.phase = 'wrapup';
+  Gym.addBackExercise(Gym.droppedList().filter(d => d.exerciseID)[0].exerciseID);
+  if (Gym.state.exercises[0].sets.filter(x => x.done).length !== logged) throw new Error('lost a logged set');
+  if (Gym.state.exercises[0].sets[0].weight !== 22.5) throw new Error('lost the weight');
+});
+
+check('a cut-short session can be picked up again from the finishing screen', () => {
+  Gym.build(Store.template('upper'));
+  Gym.begin();
+  Gym.finishWarmup(true);
+  Gym.completeSet(20, 10, 2, '');
+  Gym.endRest();
+  Gym.endEarly('gymClosing');
+  const waiting = Gym.unfinishedExercises();
+  if (!waiting.length) throw new Error('nothing offered to resume');
+  if (!Gym.resumeExercise(waiting[0].index)) throw new Error('resume refused');
+  if (Gym.state.phase !== 'exercise') throw new Error('phase ' + Gym.state.phase);
+  if (Gym.state.endedEarly) throw new Error('still flagged as cut short');
+  if (Gym.state.missedOnEnd.length) throw new Error('still carrying missed exercises');
+  if (Gym.state.exercises[0].sets.filter(x => x.done).length !== 1) throw new Error('lost the logged set');
+});
+
+check('a session saved with the old dropped format still reads', () => {
+  Gym.build(Store.template('upper'), { budget: 30 });
+  Gym.state.dropped = ['Biceps Curl', 'Triceps Pushdown'];
+  const list = Gym.droppedList();
+  if (list.length !== 2) throw new Error('length ' + list.length);
+  if (list[0].name !== 'Biceps Curl') throw new Error('name ' + list[0].name);
+  if (list.filter(d => d.exerciseID).length) throw new Error('offered to add back a nameless id');
+});
+
 console.log('— persistence —');
 check('reload keeps data', () => {
   const sessions = Store.sessions().length;

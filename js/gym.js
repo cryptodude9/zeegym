@@ -35,6 +35,161 @@ const Gym = {
 
   /* ---- building ---- */
 
+  makeEntry(p, owed) {
+    const def = Store.exercise(p.exerciseID);
+    const rec = Progression.recommend(p);
+    return {
+      uid: uid(), exerciseID: p.exerciseID, displayName: def ? def.name : p.exerciseID,
+      prescription: p, recommendedWeight: rec.weight, recommendationReason: rec.reason,
+      conservative: rec.conservative, workingWeight: rec.weight, manual: false,
+      sets: Array.from({ length: p.sets }, () => ({ weight: rec.weight, reps: 0, rir: null, done: false })),
+      feeling: null, notes: '', completed: false, substitutedFrom: null,
+      priority: priorityOf(p), owed: !!owed, deferred: false
+    };
+  },
+
+  /* A session saved by an older build kept dropped exercises as bare names. */
+  droppedList() {
+    const list = (this.state && this.state.dropped) || [];
+    return list.map(d => (typeof d === 'string' ? { exerciseID: null, name: d } : d))
+               .filter(d => d && d.name);
+  },
+
+  /* Carrying on means the session is no longer a session that was cut short. */
+  clearEarlyFlags(s) {
+    s.endedEarly = null;
+    s.missedOnEnd = [];
+    s.finishedAt = null;
+  },
+
+  /* Exercises from today's plan that were never finished, still in the session. */
+  unfinishedExercises() {
+    const s = this.state;
+    if (!s) return [];
+    return s.exercises
+      .map((e, index) => ({ index, name: e.displayName, done: e.sets.filter(x => x.done).length,
+                            total: e.prescription.sets }))
+      .filter(e => !s.exercises[e.index].completed && e.done < e.total && e.index !== s.exerciseIndex);
+  },
+
+  /* Back to one of them, picking up at the set it reached. */
+  resumeExercise(index) {
+    const s = this.state;
+    if (!s.exercises[index]) return false;
+    this.clearEarlyFlags(s);
+    s.endOfExercise = false;
+    this.state = s;
+    this.jumpTo(index);
+    haptic();
+    return true;
+  },
+
+  /* Finished the short version with time to spare: put one back and carry on. */
+  addBackExercise(exerciseID) {
+    const s = this.state;
+    const template = Store.template(s.templateID);
+    const p = template && template.prescriptions.find(x => x.exerciseID === exerciseID);
+    if (!p) return false;
+    s.exercises.push(this.makeEntry(p, false));
+    s.dropped = this.droppedList().filter(d => d.exerciseID !== exerciseID);
+    s.exerciseIndex = s.exercises.length - 1;
+    s.setIndex = 0;
+    s.endOfExercise = false;
+    this.clearEarlyFlags(s);
+    s.phase = 'exercise';
+    this.state = s;
+    haptic();
+    App.render();
+    return true;
+  },
+
+  /* ---- going back ----
+     Mis-logged a set, pressed DONE too early, or just want another look at the
+     last exercise. Back undoes one step; logging it again takes a second. */
+
+  undoLastSet() {
+    const s = this.state;
+    const e = this.current();
+    if (!e) return;
+    if (s.endOfExercise) {
+      s.endOfExercise = false;
+    } else if (s.setIndex > 0) {
+      s.setIndex -= 1;
+    }
+    const set = e.sets[s.setIndex];
+    if (set) set.done = false;
+    e.completed = false;
+  },
+
+  canGoBack() {
+    const s = this.state;
+    return !!s && s.phase !== 'overview' && s.phase !== 'finished';
+  },
+
+  goBack() {
+    const s = this.state;
+    if (!this.canGoBack()) return false;
+
+    if (s.phase === 'warmup') { s.phase = 'overview'; }
+
+    else if (s.phase === 'resting') {
+      s.phase = 'exercise';
+      s.restEndsAt = null;
+      s.restPaused = null;
+      this.restNotified = false;
+      this.undoLastSet();
+    }
+
+    else if (s.phase === 'wrapup') {
+      const i = this.lastLoggedExerciseIndex();
+      if (i < 0) { s.phase = 'warmup'; }
+      else {
+        s.phase = 'exercise';
+        s.endOfExercise = false;
+        s.exerciseIndex = i;
+        s.finishedAt = null;
+        const e = s.exercises[i];
+        e.completed = false;
+        const doneCount = e.sets.filter(x => x.done).length;
+        s.setIndex = Math.max(0, doneCount - 1);
+        const set = e.sets[s.setIndex];
+        if (set) set.done = false;
+      }
+    }
+
+    else if (s.phase === 'exercise') {
+      if (s.setIndex > 0) {
+        s.setIndex -= 1;
+        const set = this.current().sets[s.setIndex];
+        if (set) set.done = false;
+      } else if (s.exerciseIndex > 0) {
+        s.exerciseIndex -= 1;
+        s.endOfExercise = false;
+        const e = this.current();
+        e.completed = false;
+        const doneCount = e.sets.filter(x => x.done).length;
+        s.setIndex = Math.max(0, doneCount - 1);
+        const set = e.sets[s.setIndex];
+        if (set) set.done = false;
+      } else {
+        s.phase = 'warmup';
+      }
+    }
+
+    this.state = s;
+    haptic();
+    App.render();
+    return true;
+  },
+
+  lastLoggedExerciseIndex() {
+    const list = (this.state && this.state.exercises) || [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].sets.some(x => x.done)) return i;
+    }
+    return -1;
+  },
+
   /* options: { budget: 30 | 45 | null } */
   build(template, options) {
     const opts = options || {};
@@ -44,22 +199,12 @@ const Gym = {
       if (priorityOf(p) <= limit) return true;
       return missed.includes(p.exerciseID) && limit >= 2;   // owed from last time
     });
+    /* Keep the id, not just the name: a dropped exercise can be added back. */
     const dropped = template.prescriptions
       .filter(p => !chosen.includes(p))
-      .map(p => Store.exerciseName(p.exerciseID));
+      .map(p => ({ exerciseID: p.exerciseID, name: Store.exerciseName(p.exerciseID) }));
 
-    const exercises = chosen.map(p => {
-      const def = Store.exercise(p.exerciseID);
-      const rec = Progression.recommend(p);
-      return {
-        uid: uid(), exerciseID: p.exerciseID, displayName: def ? def.name : p.exerciseID,
-        prescription: p, recommendedWeight: rec.weight, recommendationReason: rec.reason,
-        conservative: rec.conservative, workingWeight: rec.weight, manual: false,
-        sets: Array.from({ length: p.sets }, () => ({ weight: rec.weight, reps: 0, rir: null, done: false })),
-        feeling: null, notes: '', completed: false, substitutedFrom: null,
-        priority: priorityOf(p), owed: missed.includes(p.exerciseID), deferred: false
-      };
-    });
+    const exercises = chosen.map(p => this.makeEntry(p, missed.includes(p.exerciseID)));
 
     this.state = {
       sessionID: uid(), templateID: template.id, title: template.name, subtitle: template.subtitle,
@@ -665,7 +810,8 @@ const GymScreens = {
     return `
       <div class="gym-header">
         <div class="row space">
-          <strong>Exercise ${s.exerciseIndex + 1} of ${s.exercises.length}</strong>
+          <button class="gym-back" data-action="gym-back" aria-label="Back one step">‹</button>
+          <strong class="grow">Exercise ${s.exerciseIndex + 1} of ${s.exercises.length}</strong>
           <span class="accent">${Math.round(Gym.progress() * 100)}% complete</span>
         </div>
         <div class="bar"><span style="width:${Gym.progress() * 100}%"></span></div>
@@ -751,8 +897,8 @@ const GymScreens = {
             data-action="gym-budget" data-value="${o.value === null ? '' : o.value}">${o.label}</button>`).join('')}
         </div>
         <p class="muted tiny">${esc(options.find(o => o.value === s.budget).note)}</p>
-        ${s.dropped && s.dropped.length
-          ? `<p class="warn small">Left out today: ${esc(s.dropped.join(', '))}.</p>` : ''}
+        ${Gym.droppedList().length
+          ? `<p class="warn small">Left out today: ${esc(Gym.droppedList().map(d => d.name).join(', '))}.</p>` : ''}
       </div>`;
   },
 
@@ -880,6 +1026,25 @@ const GymScreens = {
           </div>` : ''}
 
         ${s.timer ? this.timerCard() : ''}
+
+        ${(Gym.unfinishedExercises().length || Gym.droppedList().filter(d => d.exerciseID).length) ? `
+          <div class="card">
+            <h3>Still have time?</h3>
+            <p class="muted small">Carry on where you left off, or put back something the shorter
+              session left out. Everything already logged stays exactly as it is.</p>
+            ${Gym.unfinishedExercises().map(e => `
+              <div class="step-row">
+                <div class="grow"><strong>${esc(e.name)}</strong>
+                  <span class="muted small">${e.done} of ${e.total} sets done</span></div>
+                <button class="mini-btn" data-action="gym-resume" data-value="${e.index}">Resume</button>
+              </div>`).join('')}
+            ${Gym.droppedList().filter(d => d.exerciseID).map(d => `
+              <div class="step-row">
+                <div class="grow"><strong>${esc(d.name)}</strong>
+                  <span class="muted small">left out of the short version</span></div>
+                <button class="mini-btn" data-action="gym-add-back" data-value="${esc(d.exerciseID)}">+ Add</button>
+              </div>`).join('')}
+          </div>` : ''}
 
         <div class="card">
           <h3>Cardio</h3>

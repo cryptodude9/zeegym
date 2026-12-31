@@ -59,6 +59,15 @@ Same as you did for `sproochentest`.
 7. **END SESSION — I'VE LEFT THE GYM** — saves everything. Total gym time is counted from BEGIN
    to that press.
 
+**Going back.** The chevron at the top of Gym Mode steps back one move: to the previous set, the
+previous exercise, or out of the finishing screen into the last exercise. The set it returns to is
+un-logged so you can enter it again — useful when you tap DONE with the wrong weight on screen.
+
+**Still have time?** The finishing screen lists anything today'''s session has not finished and
+anything the 30- or 45-minute version left out. *Resume* picks an exercise up where it stopped,
+*+ Add* puts a dropped one back. Either way the session carries on and everything already logged
+stays as it is.
+
 **Cut short?** Pause → *Finish early*, pick a reason (gym closing, out of time, tired, injury).
 Everything done is kept, the untouched exercises are recorded as owed, and they come back at the
 start of your next session of that type — where a shorter session will not drop them.

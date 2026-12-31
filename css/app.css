@@ -40,6 +40,20 @@ main.bare{padding-top:calc(52px + var(--top));padding-bottom:30px}
   line-height:1;border-radius:10px}
 .icon-btn:active{background:var(--raised)}
 
+/* With the on-screen keyboard up, a fixed bottom bar floats over the very
+   field being typed into and the page will not scroll past it — the app looks
+   frozen. While a field has focus the bar goes away and the page gets room
+   under it, and --kb holds the keyboard's height where the browser reports it. */
+body.keyboard-open .tabbar{display:none}
+body.keyboard-open main.with-chrome{padding-bottom:24px}
+body.keyboard-open .pad{padding-bottom:calc(40vh + 28px)}
+body.keyboard-open .toast,
+body.keyboard-open #install-hint{bottom:calc(16px + var(--kb,0px))}
+/* Back one step, in reach of a thumb at the top of Gym Mode. */
+.gym-back{background:none;border:0;color:var(--text);font-size:30px;line-height:1;
+  padding:0 12px 2px 0;margin:-4px 0;cursor:pointer;opacity:.75}
+.gym-back:active{opacity:1}
+
 .tabbar{position:fixed;bottom:0;left:0;right:0;z-index:30;display:flex;
   padding-bottom:var(--bottom);background:rgba(22,25,30,.96);backdrop-filter:blur(14px);
   border-top:1px solid var(--stroke)}

@@ -12,6 +12,7 @@ const App = {
   pinError: '',
 
   init() {
+    this.watchKeyboard();
     document.body.addEventListener('click', this.onClick.bind(this));
     document.body.addEventListener('input', this.onInput.bind(this));
     document.body.addEventListener('change', this.onChange.bind(this));
@@ -228,6 +229,43 @@ const App = {
 
   /* ---- live timer refresh without a full re-render ---- */
 
+  /* The on-screen keyboard: get the fixed furniture out of the way, and put
+     the field the user tapped where they can actually see it. */
+  watchKeyboard() {
+    const typable = el => el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) &&
+      !/^(checkbox|radio|button|submit|file|range)$/.test(el.type || '');
+
+    document.addEventListener('focusin', event => {
+      if (!typable(event.target)) return;
+      document.body.classList.add('keyboard-open');
+      /* iOS animates the keyboard in; scrolling before it settles lands short. */
+      const bring = () => {
+        try { event.target.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+        catch (e) { event.target.scrollIntoView(); }
+      };
+      setTimeout(bring, 120);
+      setTimeout(bring, 420);
+    });
+
+    document.addEventListener('focusout', () => {
+      /* Moving between two fields fires focusout before focusin. */
+      setTimeout(() => {
+        if (!typable(document.activeElement)) document.body.classList.remove('keyboard-open');
+      }, 60);
+    });
+
+    const vv = window.visualViewport;
+    if (vv) {
+      const measure = () => {
+        const hidden = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+        document.documentElement.style.setProperty('--kb', Math.round(hidden) + 'px');
+        if (hidden < 80) document.body.classList.remove('keyboard-open');
+      };
+      vv.addEventListener('resize', measure);
+      vv.addEventListener('scroll', measure);
+    }
+  },
+
   refreshGymTimers() {
     const s = Gym.state;
     if (!s) return;
@@ -379,6 +417,18 @@ const App = {
       case 'open-exercise': this.closeModal(); this.navigate('exercise', { id, title: Store.exerciseName(id) }); break;
 
       /* workout start */
+      case 'gym-back':
+        Gym.goBack();
+        break;
+
+      case 'gym-resume':
+        Gym.resumeExercise(parseInt(el.dataset.value, 10));
+        break;
+
+      case 'gym-add-back':
+        if (!Gym.addBackExercise(el.dataset.value)) this.toast('That exercise could not be added');
+        break;
+
       case 'start-workout': {
         const template = Store.template(id);
         if (!template) break;
